@@ -20,11 +20,11 @@ More tuners and amplifiers may be added over time.
 
 | Feature | Status |
 |---|---|
-| TCI client (deskHPSDR, Thetis, SDROxide): VFO, `trx`, `tune` | Working |
-| **Xiegu GPA-100 band following over BLE** | **Working**, verified with deskHPSDR |
+| TCI client (deskHPSDR, Thetis, SDROxide): VFO, `tx_frequency`, `trx`, `tune` | Working |
+| **Xiegu GPA-100 band following over BLE** (VFO changes and split) | **Working**, verified with deskHPSDR |
 | Status LEDs, `dim` brightness | Working |
 | Serial and TCP line console | Working |
-| LDG RT-11 tuner control (tune / bypass, DB-9) | **Under development**, off by default |
+| Tuner control (tune / bypass, DB-9, LDG RT-11 profile) | **Under development**, off by default; to be continued |
 | Forward/reflected power ADC, 2.5:1 SWR and 100 W protection | Not started |
 
 Everything except tuning is useful on its own. The **tune feature is disabled by
