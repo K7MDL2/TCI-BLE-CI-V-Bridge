@@ -80,6 +80,8 @@ Add rows for local allocations or transverters; ranges may extend through 122 GH
 Overlapping ranges and invalid assignments are rejected. The table, output mode
 and per-line polarity are stored in flash.
 
+<img width="682" height="758" alt="image" src="https://github.com/user-attachments/assets/f1885df5-efef-4b91-92f3-80dd25509a5a" />
+
 The output modes are:
 
 - **Parallel:** up to six GPIOs are band outputs; exactly one is active for a
@@ -177,6 +179,8 @@ with user `admin` and the password (HTTP Basic, unencrypted). It shows live stat
 (refreshed every 2 s: simulator, TCI target, GPA-100 link, tune feature and antenna
 switch) and has a command box that accepts the same commands as the console. The
 antenna settings page edits the frequency ranges and switch outputs.
+
+<img width="918" height="522" alt="image" src="https://github.com/user-attachments/assets/e0dba4d6-07c0-4f13-84bc-c7fe6d3e5042" />
 
 | Command | Action |
 |---|---|
