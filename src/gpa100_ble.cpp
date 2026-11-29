@@ -20,10 +20,9 @@ constexpr uint32_t kRetryMs = 5000;
 
 NimBLEAddress* amplifier = nullptr;
 NimBLEClient* client = nullptr;
-NimBLERemoteCharacteristic* uart = nullptr;
+NimBLERemoteCharacteristic* volatile uart = nullptr;
 uint64_t currentHz = 0;
 bool pendingFrequency = false;
-uint32_t lastAttemptMs = 0;
 uint8_t rxBuf[128];
 size_t rxLen = 0;
 portMUX_TYPE rxMux = portMUX_INITIALIZER_UNLOCKED;
@@ -81,16 +80,29 @@ bool connectAmplifier() {
         return false;
     }
     NimBLERemoteService* service = client->getService(kServiceUuid);
-    uart = service ? service->getCharacteristic(kCharUuid) : nullptr;
-    if (!uart) {
+    NimBLERemoteCharacteristic* characteristic = service ? service->getCharacteristic(kCharUuid) : nullptr;
+    if (!characteristic) {
         Serial.println("GPA-100 BLE: FFE0/FFE1 not found");
         client->disconnect();
         return false;
     }
-    if (uart->canNotify()) uart->subscribe(true, onNotify);
+    if (characteristic->canNotify()) characteristic->subscribe(true, onNotify);
     Serial.println("GPA-100 BLE connected");
     pendingFrequency = currentHz != 0;
+    uart = characteristic;  // published last: connected() gates all use of uart
     return true;
+}
+
+// Connection attempts block for seconds, so they run here instead of in loop(), which must keep
+// servicing the TCI WebSocket (its heartbeat would otherwise time out and drop the TCI link).
+void connectTask(void*) {
+    for (;;) {
+        if (!connected()) {
+            uart = nullptr;
+            connectAmplifier();
+        }
+        vTaskDelay(pdMS_TO_TICKS(kRetryMs));
+    }
 }
 
 }  // namespace
@@ -99,6 +111,7 @@ void begin(const char* address) {
     NimBLEDevice::init("");
     amplifier = new NimBLEAddress(std::string(address), BLE_ADDR_PUBLIC);
     Serial.printf("GPA-100 BLE target %s\n", address);
+    xTaskCreate(connectTask, "gpa100_conn", 6144, nullptr, 1, nullptr);
 }
 
 void setFrequency(uint64_t hz) {
@@ -135,15 +148,7 @@ void scan(Print& out, uint32_t seconds) {
 
 void loop() {
     if (!amplifier) return;
-    if (!connected()) {
-        uart = nullptr;
-        const uint32_t now = millis();
-        if (now - lastAttemptMs >= kRetryMs || lastAttemptMs == 0) {
-            lastAttemptMs = now ? now : 1;
-            connectAmplifier();
-        }
-        return;
-    }
+    if (!connected()) return;
     processRequests();
     if (pendingFrequency) {
         pendingFrequency = false;
