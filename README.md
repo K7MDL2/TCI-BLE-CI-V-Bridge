@@ -13,6 +13,8 @@ S3 or AtomS3 (with its small colour screen) is a good target.
 - **Amplifier:** Xiegu GPA-100 RF amplifier (BLE, band following).
 - **Tuner:** LDG RT-11 remote tuner, and likely other similar LDG tuners that use the
   same tune/bypass interface. The tuner feature is **optional** and off by default.
+- **Antenna switch:** configurable band outputs for external SP4T/SP6T coax-switch
+  drivers (enabled in the current prototype configuration).
 
 More tuners and amplifiers may be added over time.
 
@@ -22,6 +24,7 @@ More tuners and amplifiers may be added over time.
 |---|---|
 | TCI client (deskHPSDR, Thetis, SDROxide): VFO, `tx_frequency`, `trx`, `tune` | Working |
 | **Xiegu GPA-100 band following over BLE** (VFO changes and split) | **Working**, verified with deskHPSDR |
+| TCI-frequency antenna switch outputs and web configuration | Selected outputs hardware-tested; full pin/polarity test pending |
 | Status LEDs, `dim` brightness | Working |
 | Serial and TCP line console | Working |
 | Tuner control (tune / bypass, DB-9, LDG RT-11 profile) | **Under development**, off by default; to be continued |
@@ -60,6 +63,51 @@ so the band is correct for transmit in split operation. If the server never send
 `tx_frequency`, it falls back to VFO A. If the amplifier only allows one BLE
 connection, close any phone or PC app connected to it.
 
+## Antenna switch outputs
+
+The optional antenna-switch feature maps the split-aware TCI transmit frequency to
+user-editable frequency ranges and drives an external switch controller. The current
+prototype defaults to `ANTENNA_SWITCH_ENABLED 1`; the example local configuration
+disables it until wiring is ready. Check the output GPIOs and connect suitable
+external drivers before using an enabled build. ESP32 GPIOs are
+3.3 V logic and must not drive relay coils or unknown switch inputs directly.
+
+When `WEB_ENABLED` is on, use the authenticated **Antenna switch settings** link on
+the status page to edit the band table. It starts with common US amateur-band ranges
+assigned to output 1. Each row has an editable name, low and high frequency in MHz,
+and an output assignment. The low bound is inclusive and the high bound exclusive.
+Add rows for local allocations or transverters; ranges may extend through 122 GHz.
+Overlapping ranges and invalid assignments are rejected. The table, output mode
+and per-line polarity are stored in flash.
+
+The output modes are:
+
+- **Parallel:** up to six GPIOs are band outputs; exactly one is active for a
+  matched band. The configured line count defaults to five; assign each band to an
+  output from 1 through that count. A sixth band line is available by setting the
+  count to six and assigning its GPIO. This is suitable for a one-of-N relay driver.
+- **Encoded 4-bit:** the first four GPIOs provide a configurable 0-15 pattern per
+  band, entered in decimal or hexadecimal (for example `10` or `0xA`), for an
+  external band decoder.
+
+The dedicated PTT GPIO follows TCI transmit state, independent of frequency; the
+band outputs remain selected in receive. Choose
+active-high or active-low polarity independently for each configured GPIO in the
+settings page. On boot, on TCI disconnect, or when the frequency matches no range,
+all band outputs are inactive. Frequency selection follows `tx_frequency`
+(including split); if the TCI server doesn't report it, VFO A is used as the
+fallback. `antenna` reports the current selection and PTT state in the console.
+
+The current five-line assignment is GPIOs 10-14 for band outputs and GPIO18 for
+PTT. It can be adjusted with `ANTENNA_SWITCH_PIN_0` through `_4` and
+`ANTENNA_SWITCH_PIN_6`; configure `_5` and set
+`ANTENNA_SWITCH_BAND_LINE_COUNT` to six to use a sixth band output. GPIOs 10-14
+are not used for buttons or encoders in this firmware. Pin assignments must be
+distinct and avoid GPIOs reserved for LEDs, tuner control, ADC/I2C, native USB,
+serial, or boot strapping. Confirm availability for the specific ESP32-S3
+board/module before enabling the outputs. The user is responsible for any buffering
+or level conversion required by the coax-switch controller.
+
 ## Configuration
 
 Copy `include/config.local.example.h` to `include/config.local.h` (ignored by Git;
@@ -73,6 +121,11 @@ do not commit credentials) and set:
 | `GPA100_BLE_ENABLED` / `GPA100_BLE_ADDR` | GPA-100 BLE link and its address |
 | `TUNER_HW_ENABLED` | `1` to build the tuner DB-9 interface (LDG RT-11 profile; tune still needs `tuner enable`) |
 | `TUNER_OUT_VIA_DRIVER` | `1` (default): GPIO high grounds the tuner pin through a ULN2803A input |
+| `ANTENNA_SWITCH_ENABLED` | `1` to drive the configured antenna-switch GPIOs (current prototype default; example local config uses `0`) |
+| `ANTENNA_SWITCH_BAND_LINE_COUNT` | Number of parallel band outputs (defaults to 5; maximum 6) |
+| `ANTENNA_SWITCH_PIN_0` ... `_5` | Band-output GPIOs; `_5` is only used with six band lines |
+| `ANTENNA_SWITCH_PIN_6` | Dedicated PTT GPIO |
+| `PIN_RESERVED_xxxx` | GPIO reserved from antenna use; set to `-1` to ignore that reservation |
 
 `config.local.h` overrides `-D` build flags, so edit it rather than using
 `PLATFORMIO_BUILD_FLAGS`.
@@ -100,7 +153,8 @@ default is **`0000`**: change it before putting the board on a shared network.
   only on the USB serial port, so it needs physical access to the board; it is
   deliberately refused over Wi-Fi.
 - **No USB serial access:** erase the flash (`pio run -e prototype -t erase`) and
-  reflash. This also clears the saved TCI server, brightness and tune setting.
+  reflash. This also clears the saved TCI server, brightness, tune setting and
+  antenna-switch configuration.
 
 The USB serial port itself is not password protected. The password is stored
 unencrypted in flash and sent unencrypted over Wi-Fi (HTTP Basic, plain TCP), so it
@@ -120,12 +174,14 @@ it accepts one client at a time.
 
 **Web page:** set `WEB_ENABLED 1` and open `http://<board IP>/` in a browser. Sign in
 with user `admin` and the password (HTTP Basic, unencrypted). It shows live status
-(refreshed every 2 s: simulator, TCI target, GPA-100 link, tune feature) and has a
-command box that accepts the same commands as the console.
+(refreshed every 2 s: simulator, TCI target, GPA-100 link, tune feature and antenna
+switch) and has a command box that accepts the same commands as the console. The
+antenna settings page edits the frequency ranges and switch outputs.
 
 | Command | Action |
 |---|---|
 | `help`, `status` | Help and simulator status |
+| `antenna` | Show the current frequency-to-output selection |
 | `login PASSWORD` | Unlock a TCP console session |
 | `passwd OLD NEW` | Change the password (4 to 32 characters, no spaces; saved to flash) |
 | `passwd reset` | Reset the password to `0000` (USB serial port only) |
@@ -141,7 +197,7 @@ command box that accepts the same commands as the console.
 | `power on/off`, `ptt on/off`, `rf FWD REV`, `tune`, `done ok/fail`, `reset` | Simulator controls |
 
 When the tune feature is disabled, TCI `tune` events are ignored and the tuner pins
-are not driven.
+are not driven. Enter `antenna` to inspect the frequency-based switch selection.
 
 ## RT-11 tuner wiring (development)
 
@@ -163,8 +219,11 @@ The 1.5 SWR line gives only a "good enough" flag. The 2.5:1 and 100 W protection
 need buffered ADC reads of the tuner's forward and reflected detectors on ADC1 pins
 (GPIO 4 and 5), which are not implemented.
 
-Other reserved GPIOs: I2C 8/9, optional tune/bypass/auto buttons 10/11/12, encoder
-13/14/17.
+The default reserved map includes I2C 8/9. Unused button/encoder reservations
+default to `-1`, releasing GPIOs 10-14 for antenna outputs and GPIO17 for other
+uses. Any reserved-pin macro can be
+set to `-1` when that peripheral is unused. Antenna-switch GPIOs must not overlap
+the LED/tuner pins or other active reserved inputs.
 
 ## Prototype LEDs
 
@@ -193,6 +252,7 @@ The platform-independent logic can be built and run with a host C++ compiler:
 
 ```
 g++ -std=c++17 -static -Iinclude test/gpa100_civ_test.cpp src/gpa100_civ.cpp -o civ_test
+g++ -std=c++17 -static -Iinclude test/antenna_switch_test.cpp src/antenna_switch.cpp -o antenna_switch_test
 g++ -std=c++17 -I include src/tuner_link.cpp test/tuner_link_test.cpp -o tuner_link_test
 g++ -std=c++11 -I include src/simulator.cpp test/simulator_test.cpp -o simulator_test
 ```

@@ -2,9 +2,11 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include "config.h"
 #if WEB_ENABLED
 #include <WebServer.h>
@@ -12,6 +14,7 @@
 #include "simulator.h"
 #include "tuner_link.h"
 #include "gpa100_ble.h"
+#include "antenna_switch.h"
 #include "tciclient.h"
 
 // Prototype LED assignments from IC-905 decoder LED_Control.h (PROTOTYPE).
@@ -112,6 +115,172 @@ static bool saveDim(uint8_t duty) {
 // 'tuner enable'; the amplifier band following works without it.
 static bool tuneEnabled = false;
 static bool txFreqSeen = false;
+
+static antenna_switch::Config antennaConfig =
+    antenna_switch::defaultConfig(ANTENNA_SWITCH_BAND_LINE_COUNT);
+static uint64_t antennaFrequencyHz = 0;
+static int antennaBandIndex = -1;
+static bool antennaPttActive = false;
+
+static constexpr int ANTENNA_PINS[] = {
+    ANTENNA_SWITCH_PIN_0, ANTENNA_SWITCH_PIN_1, ANTENNA_SWITCH_PIN_2,
+    ANTENNA_SWITCH_PIN_3, ANTENNA_SWITCH_PIN_4, ANTENNA_SWITCH_PIN_5,
+    ANTENNA_SWITCH_PIN_6
+};
+
+static constexpr bool usableAntennaPin(int pin) {
+    return pin >= 0 && pin <= 48 && pin != 0 && pin != 3 && pin != 19 && pin != 20 &&
+           pin != 43 && pin != 44 && pin != 45 && pin != 46 &&
+           pin != PIN_RESERVED_FWD_ADC && pin != PIN_RESERVED_REV_ADC &&
+           pin != PIN_RESERVED_I2C_SDA && pin != PIN_RESERVED_I2C_SCL &&
+           pin != PIN_RESERVED_BTN_TUNE && pin != PIN_RESERVED_BTN_BYPASS &&
+           pin != PIN_RESERVED_BTN_AUTO && pin != PIN_RESERVED_ENC_A &&
+           pin != PIN_RESERVED_ENC_B && pin != PIN_RESERVED_ENC_BTN &&
+           pin != TUNER_PIN_BYPASS && pin != TUNER_PIN_TUNE &&
+           pin != TUNER_PIN_TUNE_LED && pin != TUNER_PIN_SWR_LED &&
+           pin != 35 && pin != 37 && pin != 39 && pin != 41 &&
+           pin != 2 && pin != 42 && pin != 40 && pin != 47;
+}
+
+#if ANTENNA_SWITCH_ENABLED
+static_assert(ANTENNA_SWITCH_BAND_LINE_COUNT >= 1 &&
+                  ANTENNA_SWITCH_BAND_LINE_COUNT <= antenna_switch::kBandLineCount,
+              "ANTENNA_SWITCH_BAND_LINE_COUNT must be between 1 and 6");
+static_assert((ANTENNA_SWITCH_BAND_LINE_COUNT < 1 || usableAntennaPin(ANTENNA_SWITCH_PIN_0)) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 2 || usableAntennaPin(ANTENNA_SWITCH_PIN_1)) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 3 || usableAntennaPin(ANTENNA_SWITCH_PIN_2)) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 4 || usableAntennaPin(ANTENNA_SWITCH_PIN_3)) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 5 || usableAntennaPin(ANTENNA_SWITCH_PIN_4)) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 6 || usableAntennaPin(ANTENNA_SWITCH_PIN_5)) &&
+                  usableAntennaPin(ANTENNA_SWITCH_PIN_6),
+              "Assign exposed GPIOs to the configured band lines and PTT");
+static_assert((ANTENNA_SWITCH_BAND_LINE_COUNT < 2 ||
+               ANTENNA_SWITCH_PIN_0 != ANTENNA_SWITCH_PIN_1) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 3 ||
+                   (ANTENNA_SWITCH_PIN_0 != ANTENNA_SWITCH_PIN_2 &&
+                    ANTENNA_SWITCH_PIN_1 != ANTENNA_SWITCH_PIN_2)) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 4 ||
+                   (ANTENNA_SWITCH_PIN_0 != ANTENNA_SWITCH_PIN_3 &&
+                    ANTENNA_SWITCH_PIN_1 != ANTENNA_SWITCH_PIN_3 &&
+                    ANTENNA_SWITCH_PIN_2 != ANTENNA_SWITCH_PIN_3)) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 5 ||
+                   (ANTENNA_SWITCH_PIN_0 != ANTENNA_SWITCH_PIN_4 &&
+                    ANTENNA_SWITCH_PIN_1 != ANTENNA_SWITCH_PIN_4 &&
+                    ANTENNA_SWITCH_PIN_2 != ANTENNA_SWITCH_PIN_4 &&
+                    ANTENNA_SWITCH_PIN_3 != ANTENNA_SWITCH_PIN_4)) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 6 ||
+                   (ANTENNA_SWITCH_PIN_0 != ANTENNA_SWITCH_PIN_5 &&
+                    ANTENNA_SWITCH_PIN_1 != ANTENNA_SWITCH_PIN_5 &&
+                    ANTENNA_SWITCH_PIN_2 != ANTENNA_SWITCH_PIN_5 &&
+                    ANTENNA_SWITCH_PIN_3 != ANTENNA_SWITCH_PIN_5 &&
+                    ANTENNA_SWITCH_PIN_4 != ANTENNA_SWITCH_PIN_5)) &&
+                  ANTENNA_SWITCH_PIN_6 != ANTENNA_SWITCH_PIN_0 &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 2 ||
+                   ANTENNA_SWITCH_PIN_6 != ANTENNA_SWITCH_PIN_1) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 3 ||
+                   ANTENNA_SWITCH_PIN_6 != ANTENNA_SWITCH_PIN_2) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 4 ||
+                   ANTENNA_SWITCH_PIN_6 != ANTENNA_SWITCH_PIN_3) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 5 ||
+                   ANTENNA_SWITCH_PIN_6 != ANTENNA_SWITCH_PIN_4) &&
+                  (ANTENNA_SWITCH_BAND_LINE_COUNT < 6 ||
+                   ANTENNA_SWITCH_PIN_6 != ANTENNA_SWITCH_PIN_5),
+              "Antenna switch GPIO assignments must be distinct");
+#endif
+
+static void updateAntennaOutputs() {
+    bool levels[antenna_switch::kOutputLineCount];
+    antenna_switch::outputLevels(antennaConfig, antennaBandIndex, antennaPttActive, levels);
+#if ANTENNA_SWITCH_ENABLED
+    for (size_t i = 0; i < antennaConfig.bandLineCount; ++i) {
+        digitalWrite(ANTENNA_PINS[i], levels[i] ? HIGH : LOW);
+    }
+    digitalWrite(ANTENNA_PINS[antenna_switch::kPttLineIndex],
+                 levels[antenna_switch::kPttLineIndex] ? HIGH : LOW);
+#else
+    (void)levels;
+#endif
+}
+
+static void setAntennaFrequency(uint64_t frequencyHz) {
+    antennaFrequencyHz = frequencyHz;
+    antennaBandIndex = frequencyHz ? antenna_switch::findBand(antennaConfig, frequencyHz) : -1;
+    updateAntennaOutputs();
+}
+
+static void setAntennaPtt(bool active) {
+    antennaPttActive = active;
+    updateAntennaOutputs();
+}
+
+static uint64_t tciFrequencyHz(double frequency) {
+    if (!std::isfinite(frequency) || frequency <= 0 ||
+        frequency >= static_cast<double>(std::numeric_limits<uint64_t>::max())) {
+        return 0;
+    }
+    return static_cast<uint64_t>(frequency);
+}
+
+static void antennaSwitchBegin() {
+#if ANTENNA_SWITCH_ENABLED
+    bool levels[antenna_switch::kOutputLineCount];
+    antenna_switch::outputLevels(antennaConfig, -1, false, levels);
+    for (size_t i = 0; i < antennaConfig.bandLineCount; ++i) {
+        pinMode(ANTENNA_PINS[i], OUTPUT);
+        digitalWrite(ANTENNA_PINS[i], levels[i] ? HIGH : LOW);
+    }
+    pinMode(ANTENNA_PINS[antenna_switch::kPttLineIndex], OUTPUT);
+    digitalWrite(ANTENNA_PINS[antenna_switch::kPttLineIndex],
+                 levels[antenna_switch::kPttLineIndex] ? HIGH : LOW);
+#endif
+    setAntennaFrequency(0);
+}
+
+static void loadAntennaConfig() {
+    prefs.begin("antsw", true);
+    const size_t storedSize = prefs.getBytesLength("config");
+    const size_t readSize = storedSize == sizeof(antennaConfig)
+                                ? prefs.getBytes("config", &antennaConfig, sizeof(antennaConfig))
+                                : 0;
+    prefs.end();
+    if (storedSize && (storedSize != sizeof(antennaConfig) || readSize != sizeof(antennaConfig) ||
+                       antennaConfig.bandLineCount != ANTENNA_SWITCH_BAND_LINE_COUNT ||
+                       !antenna_switch::validConfig(antennaConfig))) {
+        antennaConfig = antenna_switch::defaultConfig(ANTENNA_SWITCH_BAND_LINE_COUNT);
+        Serial.println("WARNING invalid antenna switch settings; using defaults");
+    }
+}
+
+static bool saveAntennaConfig(const antenna_switch::Config& config) {
+    if (config.bandLineCount != ANTENNA_SWITCH_BAND_LINE_COUNT ||
+        !antenna_switch::validConfig(config)) {
+        return false;
+    }
+    prefs.begin("antsw", false);
+    const bool saved = prefs.putBytes("config", &config, sizeof(config)) == sizeof(config);
+    prefs.end();
+    if (!saved) return false;
+    antennaConfig = config;
+    setAntennaFrequency(antennaFrequencyHz);
+    return true;
+}
+
+static void showAntennaStatus(Print& out) {
+    out.printf("Antenna switch built=%u mode=%s PTT=%u band_polarity=",
+               ANTENNA_SWITCH_ENABLED, antenna_switch::modeName(antennaConfig.mode),
+               antennaPttActive);
+    for (size_t i = 0; i < antennaConfig.bandLineCount; ++i) {
+        out.printf("%c", antennaConfig.activeHigh[i] ? 'H' : 'L');
+    }
+    out.printf(" ptt_polarity=%c", antennaConfig.activeHigh[antenna_switch::kPttLineIndex] ? 'H' : 'L');
+    out.printf(" frequency=%llu Hz ", static_cast<unsigned long long>(antennaFrequencyHz));
+    if (antennaBandIndex < 0) {
+        out.println("band=unmatched band_outputs=inactive");
+        return;
+    }
+    const antenna_switch::Band& band = antennaConfig.bands[antennaBandIndex];
+    out.printf("band=%s output=%u\n", band.name, band.output);
+}
 
 static void loadTuneEnabled() {
     prefs.begin("rt11", true);
@@ -248,9 +417,12 @@ static void handleLine(char* line, Print& out) {
     if (!strcmp(command, "status") && !arg) {
         showStatus(out);
         return;
+    } else if (!strcmp(command, "antenna") && !arg) {
+        showAntennaStatus(out);
+        return;
     } else if (!strcmp(command, "help") && !arg) {
-        out.println("SIM commands: status | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset |         ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
-                return;
+        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
+        return;
             } else if (!strcmp(command, "dim") && !arg2) {
                 if (arg) {
                     char* end = nullptr;
@@ -442,12 +614,133 @@ public:
 
 static WebServer web(WEB_PORT);
 
+static void appendUnsigned(String& text, uint64_t value) {
+    char number[24];
+    snprintf(number, sizeof(number), "%llu", static_cast<unsigned long long>(value));
+    text += number;
+}
+
+static String antennaConfigJson() {
+    String json;
+    json.reserve(128 + antennaConfig.count * 96);
+    json = "{\"mode\":\"";
+    json += antennaConfig.mode == antenna_switch::Mode::Parallel ? "parallel" : "encoded";
+    json += "\",\"bandLineCount\":";
+    json += String(antennaConfig.bandLineCount);
+    json += ",\"ptt\":";
+    json += antennaPttActive ? "true" : "false";
+    json += ",\"polarities\":[";
+    for (size_t i = 0; i < antenna_switch::kOutputLineCount; ++i) {
+        if (i) json += ',';
+        json += antennaConfig.activeHigh[i] ? "true" : "false";
+    }
+    json += "],\"bands\":[";
+    for (size_t i = 0; i < antennaConfig.count; ++i) {
+        const antenna_switch::Band& band = antennaConfig.bands[i];
+        if (i) json += ',';
+        json += "{\"name\":\"";
+        json += band.name;
+        json += "\",\"lowHz\":";
+        appendUnsigned(json, band.lowHz);
+        json += ",\"highHz\":";
+        appendUnsigned(json, band.highHz);
+        json += ",\"output\":";
+        json += String(band.output);
+        json += '}';
+    }
+    json += "]}";
+    return json;
+}
+
+static bool parseUnsignedText(const String& text, uint64_t& value, int base = 10) {
+    if (!text.length() || text[0] == '-' || text[0] == '+') return false;
+    char* end = nullptr;
+    errno = 0;
+    const unsigned long long parsed = strtoull(text.c_str(), &end, base);
+    if (errno == ERANGE || end == text.c_str() || *end) return false;
+    value = static_cast<uint64_t>(parsed);
+    return true;
+}
+
+static bool parseAntennaConfigBody(const String& body, antenna_switch::Config& config) {
+    if (!body.length() || body.length() > 4096) return false;
+    config = {};
+    config.version = antenna_switch::kConfigVersion;
+    config.mode = antenna_switch::Mode::Parallel;
+    config.bandLineCount = ANTENNA_SWITCH_BAND_LINE_COUNT;
+    bool modeSeen = false;
+    bool polaritySeen[antenna_switch::kOutputLineCount] = {};
+    size_t start = 0;
+    while (start < body.length()) {
+        size_t end = body.indexOf('\n', start);
+        if (end == static_cast<size_t>(-1)) end = body.length();
+        String line = body.substring(start, end);
+        line.trim();
+        start = end + 1;
+        if (!line.length()) continue;
+        if (line.startsWith("mode=")) {
+            if (modeSeen) return false;
+            const String mode = line.substring(5);
+            if (mode == "parallel") config.mode = antenna_switch::Mode::Parallel;
+            else if (mode == "encoded") config.mode = antenna_switch::Mode::Encoded4Bit;
+            else return false;
+            modeSeen = true;
+        } else if (line.startsWith("polarity")) {
+            if (line.length() < 11 || line[8] < '0' ||
+                line[8] >= '0' + antenna_switch::kOutputLineCount || line[9] != '=') {
+                return false;
+            }
+            const size_t index = static_cast<size_t>(line[8] - '0');
+            if (polaritySeen[index]) return false;
+            const String polarity = line.substring(10);
+            if (polarity == "1") config.activeHigh[index] = 1;
+            else if (polarity == "0") config.activeHigh[index] = 0;
+            else return false;
+            polaritySeen[index] = true;
+        } else if (line.startsWith("band=")) {
+            if (config.count >= antenna_switch::kMaxBands) return false;
+            String fields[4];
+            size_t fieldStart = 5;
+            for (size_t field = 0; field < 3; ++field) {
+                const size_t separator = line.indexOf('|', fieldStart);
+                if (separator == static_cast<size_t>(-1)) return false;
+                fields[field] = line.substring(fieldStart, separator);
+                fieldStart = separator + 1;
+            }
+            if (line.indexOf('|', fieldStart) != static_cast<size_t>(-1)) return false;
+            fields[3] = line.substring(fieldStart);
+            antenna_switch::Band& band = config.bands[config.count];
+            if (fields[0].length() >= sizeof(band.name) ||
+                !parseUnsignedText(fields[1], band.lowHz) ||
+                !parseUnsignedText(fields[2], band.highHz)) {
+                return false;
+            }
+            strlcpy(band.name, fields[0].c_str(), sizeof(band.name));
+            const bool hex = fields[3].startsWith("0x") || fields[3].startsWith("0X");
+            uint64_t output = 0;
+            if (!parseUnsignedText(fields[3], output, hex ? 16 : 10) || output > 255) {
+                return false;
+            }
+            band.output = static_cast<uint8_t>(output);
+            ++config.count;
+        } else {
+            return false;
+        }
+    }
+    if (!modeSeen) return false;
+    for (bool seen : polaritySeen) {
+        if (!seen) return false;
+    }
+    return antenna_switch::validConfig(config);
+}
+
 static const char kWebPage[] PROGMEM = R"html(<!doctype html>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <title>TCI-BLE-CI-V-Bridge</title>
 <style>body{font-family:sans-serif;max-width:50em;margin:1em auto;padding:0 1em}
 pre{background:#eee;padding:.5em;white-space:pre-wrap}input{width:70%}</style>
 <h1>TCI-BLE-CI-V-Bridge</h1>
+<p><a href="/antenna">Antenna switch settings</a></p>
 <h2>Status</h2><pre id=s>...</pre>
 <h2>Command</h2>
 <form id=f><input id=c autofocus placeholder="help"> <button>Send</button></form>
@@ -458,6 +751,102 @@ f.onsubmit=async e=>{e.preventDefault();o.textContent='...';
 o.textContent=await(await fetch('/cmd',{method:'POST',body:new URLSearchParams({c:c.value})})).text();
 c.value='';st()};
 st();setInterval(st,2000);
+</script>)html";
+
+static const char kAntennaPage[] PROGMEM = R"html(<!doctype html>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>Antenna switch - TCI-BLE-CI-V-Bridge</title>
+<style>
+body{font-family:sans-serif;max-width:70em;margin:1em auto;padding:0 1em}
+table{border-collapse:collapse;width:100%;margin:1em 0}
+th,td{border:1px solid #bbb;padding:.35em;text-align:left}
+input{max-width:12em}input[type=number]{width:11em}
+button,select{padding:.35em}
+</style>
+<h1>Antenna switch settings</h1>
+<p>Frequencies are in MHz. Bounds are low-inclusive and high-exclusive. Unmatched
+frequencies deactivate the band outputs. Custom ranges support transverters up to 122 GHz.</p>
+<p>The dedicated PTT output follows TCI state regardless of frequency; band outputs remain selected in receive.</p>
+<form id=form>
+<label>Output mode:
+<select id=mode><option value=parallel>Parallel (one active line)</option>
+<option value=encoded>Encoded 4-bit (0-15)</option></select></label>
+<table><thead><tr><th>Band</th><th>Low (MHz)</th><th>High (MHz, exclusive)</th>
+<th id=outputHeading>Output (1-5)</th><th></th></tr></thead><tbody id=rows></tbody></table>
+<h2>GPIO line polarity</h2>
+<table><thead><tr><th>Line</th><th>Signal</th><th>Polarity</th></tr></thead><tbody>
+<tr><td>1</td><td>Parallel output 1 / encoded bit 0</td><td><select id=polarity0><option value=1>Active high</option><option value=0>Active low</option></select></td></tr>
+<tr><td>2</td><td>Parallel output 2 / encoded bit 1</td><td><select id=polarity1><option value=1>Active high</option><option value=0>Active low</option></select></td></tr>
+<tr><td>3</td><td>Parallel output 3 / encoded bit 2</td><td><select id=polarity2><option value=1>Active high</option><option value=0>Active low</option></select></td></tr>
+<tr><td>4</td><td>Parallel output 4 / encoded bit 3</td><td><select id=polarity3><option value=1>Active high</option><option value=0>Active low</option></select></td></tr>
+<tr><td>5</td><td>Parallel output 5 / unused in encoded mode</td><td><select id=polarity4><option value=1>Active high</option><option value=0>Active low</option></select></td></tr>
+<tr id=line6Row><td>6</td><td id=line6Signal>Optional sixth band output / unused in encoded mode</td><td><select id=polarity5><option value=1>Active high</option><option value=0>Active low</option></select></td></tr>
+<tr><td><span id=pttLineNumber>6</span></td><td>PTT only</td><td><select id=polarity6><option value=1>Active high</option><option value=0>Active low</option></select></td></tr>
+</tbody></table>
+<button type=button id=add>Add band</button>
+<button type=submit>Save settings</button>
+</form>
+<pre id=message></pre><p><a href="/">Back to status</a></p>
+<script>
+const rows=document.getElementById('rows'),message=document.getElementById('message');
+const mode=document.getElementById('mode');
+let bandLineCount=5;
+function addBand(b={name:'',lowHz:0,highHz:0,output:1}){
+ if(rows.children.length>=32){message.textContent='Maximum of 32 bands';return}
+ const tr=document.createElement('tr');
+ const fields=[
+  ['text',b.name,15,'Band name'],
+  ['number',(b.lowHz/1e6).toFixed(6),null,'Low MHz'],
+  ['number',(b.highHz/1e6).toFixed(6),null,'High MHz'],
+  ['text',String(b.output),8,'1-'+bandLineCount+' or 0-15 / 0x...']
+ ];
+ for(const [type,value,max,placeholder] of fields){
+  const td=document.createElement('td'),input=document.createElement('input');
+  input.type=type;input.value=value;input.placeholder=placeholder;
+  if(type==='number'){input.step='0.000001'}
+  if(max)input.maxLength=max;
+  td.appendChild(input);tr.appendChild(td);
+ }
+ const td=document.createElement('td'),remove=document.createElement('button');
+ remove.type='button';remove.textContent='Remove';
+ remove.onclick=()=>tr.remove();td.appendChild(remove);tr.appendChild(td);rows.appendChild(tr);
+}
+function updateMode(){document.getElementById('outputHeading').textContent=
+ mode.value==='parallel'?'Output (1-'+bandLineCount+')':'4-bit pattern (0-15 or 0x...)'}
+mode.onchange=updateMode;
+document.getElementById('add').onclick=()=>addBand();
+async function load(){
+ const response=await fetch('/antenna/config');
+ if(!response.ok)throw new Error(await response.text());
+ const config=await response.json();mode.value=config.mode;
+ bandLineCount=config.bandLineCount;
+ document.getElementById('line6Row').hidden=bandLineCount<6;
+ document.getElementById('pttLineNumber').textContent=String(bandLineCount+1);
+ document.getElementById('line6Signal').textContent=bandLineCount>=6?
+  'Parallel output 6 / unused in encoded mode':'Unused (no sixth band GPIO assigned)';
+ config.polarities.forEach((activeHigh,i)=>
+  document.getElementById('polarity'+i).value=activeHigh?'1':'0');
+ config.bands.forEach(addBand);updateMode();
+}
+document.getElementById('form').onsubmit=async event=>{
+ event.preventDefault();message.textContent='Saving...';
+ const lines=['mode='+mode.value];
+ for(let i=0;i<7;i++)lines.push('polarity'+i+'='+document.getElementById('polarity'+i).value);
+ for(const tr of rows.children){
+  const [name,low,high,output]=Array.from(tr.querySelectorAll('input')).map(i=>i.value.trim());
+  if(!name||!Number.isFinite(Number(low))||!Number.isFinite(Number(high))){
+   message.textContent='Each band needs a name and numeric frequency limits';return;
+  }
+  const lowHz=Math.round(Number(low)*1e6),highHz=Math.round(Number(high)*1e6);
+  lines.push('band='+name+'|'+lowHz+'|'+highHz+'|'+output);
+ }
+ try{
+  const response=await fetch('/antenna/save',{method:'POST',
+   headers:{'Content-Type':'text/plain'},body:lines.join('\n')});
+  message.textContent=await response.text();
+ }catch(error){message.textContent='Save failed: '+error}
+};
+load().catch(error=>message.textContent='Could not load settings: '+error);
 </script>)html";
 
 static void runCommand(const char* text, Print& out) {
@@ -477,10 +866,30 @@ static void webBegin() {
     web.on("/", HTTP_GET, [] {
         if (webAuthorized()) web.send_P(200, "text/html", kWebPage);
     });
+    web.on("/antenna", HTTP_GET, [] {
+        if (webAuthorized()) web.send_P(200, "text/html", kAntennaPage);
+    });
+    web.on("/antenna/config", HTTP_GET, [] {
+        if (!webAuthorized()) return;
+        web.send(200, "application/json", antennaConfigJson());
+    });
+    web.on("/antenna/save", HTTP_POST, [] {
+        if (!webAuthorized()) return;
+        antenna_switch::Config candidate{};
+        if (!parseAntennaConfigBody(web.arg("plain"), candidate)) {
+            web.send(400, "text/plain", "Invalid settings. Check frequency ranges, names, and output values.");
+            return;
+        }
+        if (!saveAntennaConfig(candidate)) {
+            web.send(500, "text/plain", "Could not save antenna switch settings to flash.");
+            return;
+        }
+        web.send(200, "text/plain", "Settings saved.");
+    });
     web.on("/status", HTTP_GET, [] {
         if (!webAuthorized()) return;
         StringPrint out;
-        for (const char* cmd : {"status", "tci", "amp", "tuner"}) runCommand(cmd, out);
+        for (const char* cmd : {"status", "antenna", "tci", "amp", "tuner"}) runCommand(cmd, out);
         web.send(200, "text/plain", out.text);
     });
     web.on("/cmd", HTTP_POST, [] {
@@ -502,6 +911,8 @@ void setup() {
     loadDim();
     loadPassword();
     loadTuneEnabled();
+    loadAntennaConfig();
+    antennaSwitchBegin();
 #if GPA100_BLE_ENABLED
     gpa100ble::begin(GPA100_BLE_ADDR);
 #endif
@@ -515,7 +926,11 @@ void setup() {
     showStatus(Serial);
 
     tci.setStatusChangeCallback([](TCIClient::Status status) {
-        if (status != TCIClient::Status::Connected) txFreqSeen = false;
+        if (status != TCIClient::Status::Connected) {
+            txFreqSeen = false;
+            setAntennaFrequency(0);
+            setAntennaPtt(false);
+        }
         Serial.printf("TCI status=%s\n", status == TCIClient::Status::Connected ? "connected" :
                       status == TCIClient::Status::Connecting ? "connecting" : "disconnected");
     });
@@ -526,6 +941,7 @@ void setup() {
     });
     tci.setTrxCallback([](uint32_t trx, bool tx) {
         if (trx != 0) return;
+        setAntennaPtt(tx);
         // A tune still waiting for quiet when PTT drops was requested after keying
         // (Thetis order); the operator has released, so cancel rather than start late.
         if (!tx && sim.cancelTune()) Serial.println("TCI tune cancelled: PTT dropped before line was quiet");
@@ -555,16 +971,20 @@ void setup() {
     tci.setVfoChangedCallback([](uint32_t receiver, uint32_t channel, double frequency) {
         Serial.printf("TCI VFO receiver=%u channel=%u frequency=%.0f Hz (monitor only)\n",
                       static_cast<unsigned>(receiver), static_cast<unsigned>(channel), frequency);
+        const uint64_t frequencyHz = tciFrequencyHz(frequency);
+        if (receiver == 0 && channel == 0 && !txFreqSeen) setAntennaFrequency(frequencyHz);
 #if GPA100_BLE_ENABLED
         // Fallback when the server never reports tx_frequency: follow the main VFO (receiver 0, VFO A).
-        if (receiver == 0 && channel == 0 && !txFreqSeen) gpa100ble::setFrequency(static_cast<uint64_t>(frequency));
+        if (receiver == 0 && channel == 0 && !txFreqSeen && frequencyHz) gpa100ble::setFrequency(frequencyHz);
 #endif
     });
     tci.setTxFrequencyCallback([](double frequency) {
+        txFreqSeen = true;
+        const uint64_t frequencyHz = tciFrequencyHz(frequency);
+        setAntennaFrequency(frequencyHz);
 #if GPA100_BLE_ENABLED
         // The TX frequency is VFO B when split is on, otherwise VFO A, so the amp band follows split.
-        txFreqSeen = true;
-        if (frequency > 0) gpa100ble::setFrequency(static_cast<uint64_t>(frequency));
+        if (frequencyHz) gpa100ble::setFrequency(frequencyHz);
 #endif
     });
     if (SIM_WIFI_SSID[0]) {

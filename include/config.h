@@ -64,19 +64,70 @@
 #define TUNER_PIN_SWR_LED 7
 #endif
 
+// Current prototype enables antenna outputs. Override to 0 until the GPIOs
+// are wired to suitable external drivers.
+#ifndef ANTENNA_SWITCH_ENABLED
+#define ANTENNA_SWITCH_ENABLED 1
+#endif
+#ifndef ANTENNA_SWITCH_BAND_LINE_COUNT
+#define ANTENNA_SWITCH_BAND_LINE_COUNT 5
+#endif
+#ifndef ANTENNA_SWITCH_PIN_0
+#define ANTENNA_SWITCH_PIN_0 10
+#endif
+#ifndef ANTENNA_SWITCH_PIN_1
+#define ANTENNA_SWITCH_PIN_1 11
+#endif
+#ifndef ANTENNA_SWITCH_PIN_2
+#define ANTENNA_SWITCH_PIN_2 12
+#endif
+#ifndef ANTENNA_SWITCH_PIN_3
+#define ANTENNA_SWITCH_PIN_3 13
+#endif
+#ifndef ANTENNA_SWITCH_PIN_4
+#define ANTENNA_SWITCH_PIN_4 14
+#endif
+#ifndef ANTENNA_SWITCH_PIN_5
+#define ANTENNA_SWITCH_PIN_5 -1
+#endif
+#ifndef ANTENNA_SWITCH_PIN_6
+#define ANTENNA_SWITCH_PIN_6 18
+#endif
+
 // Reserved GPIOs, not driven by the firmware yet. Prototype is operated from the
-// serial/TCP console and Wi-Fi commands only; the buttons below are optional later.
+// serial/TCP console and Wi-Fi commands only; buttons/encoders are not implemented.
 // ADC1 pins (ADC2 is unusable with Wi-Fi) for the buffered detector test points.
+#ifndef PIN_RESERVED_FWD_ADC
 #define PIN_RESERVED_FWD_ADC 4
+#endif
+#ifndef PIN_RESERVED_REV_ADC
 #define PIN_RESERVED_REV_ADC 5
+#endif
 // I2C for a possible OLED (the ESP32-S3 Arduino default bus).
+#ifndef PIN_RESERVED_I2C_SDA
 #define PIN_RESERVED_I2C_SDA 8
+#endif
+#ifndef PIN_RESERVED_I2C_SCL
 #define PIN_RESERVED_I2C_SCL 9
-// Optional physical controls.
-#define PIN_RESERVED_BTN_TUNE 10
-#define PIN_RESERVED_BTN_BYPASS 11
-#define PIN_RESERVED_BTN_AUTO 12
-#define PIN_RESERVED_ENC_A 13
-#define PIN_RESERVED_ENC_B 14
-#define PIN_RESERVED_ENC_BTN 17
+#endif
+// Unused physical controls. Set a reservation to -1 to release its GPIO.
+// GPIOs 10-14 are available for the default antenna outputs.
+#ifndef PIN_RESERVED_BTN_TUNE
+#define PIN_RESERVED_BTN_TUNE -1
+#endif
+#ifndef PIN_RESERVED_BTN_BYPASS
+#define PIN_RESERVED_BTN_BYPASS -1
+#endif
+#ifndef PIN_RESERVED_BTN_AUTO
+#define PIN_RESERVED_BTN_AUTO -1
+#endif
+#ifndef PIN_RESERVED_ENC_A
+#define PIN_RESERVED_ENC_A -1
+#endif
+#ifndef PIN_RESERVED_ENC_B
+#define PIN_RESERVED_ENC_B -1
+#endif
+#ifndef PIN_RESERVED_ENC_BTN
+#define PIN_RESERVED_ENC_BTN -1
+#endif
 // LED dim level is set with the 'dim' console command and stored in flash (no pot).
