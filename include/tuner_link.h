@@ -2,11 +2,11 @@
 #pragma once
 #include <cstdint>
 
-// Logic for the RT-11 DB-9 control interface. No GPIO access here: the caller samples the
+// Logic for a tuner control interface (currently the LDG RT-11 DB-9 profile). No GPIO access here: the caller samples the
 // two LED inputs, calls update(), and drives the open-drain pins from tunePinLow() and
 // bypassPinLow(). Control pins act on a momentary ground, and holding the tune pin low
 // restarts the tuning cycle, so pulses are always bounded.
-class Rt11Link {
+class TunerLink {
 public:
     struct Timing {
         uint32_t settleMs = 300;       // carrier/relay settling before the tune pulse
@@ -20,8 +20,8 @@ public:
     enum class Result { None, Success, Failed };
     enum class State { Idle, Settling, Pulsing, WaitStart, Tuning, Confirming };
 
-    Rt11Link() = default;
-    explicit Rt11Link(const Timing& timing) : timing_(timing) {}
+    TunerLink() = default;
+    explicit TunerLink(const Timing& timing) : timing_(timing) {}
 
     bool requestTune(uint32_t now);
     bool requestBypass(uint32_t now);

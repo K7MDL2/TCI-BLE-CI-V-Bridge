@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "rt11_link.h"
+#include "tuner_link.h"
 #include <cassert>
 
 namespace {
@@ -7,7 +7,7 @@ namespace {
 // Steps the link at 5 ms like the firmware loop. The tuner is modelled by two callbacks
 // that return the LED levels for the current time.
 struct Bench {
-    Rt11Link link;
+    TunerLink link;
     uint32_t now = 1000;
     uint32_t tuneLowStart = 0;
     uint32_t tuneLowEnd = 0;
@@ -39,7 +39,7 @@ int main() {
         assert(pulseEnd - pulseStart >= 150 && pulseEnd - pulseStart < 200);
         assert(pulseStart - 1000 >= 300);
         assert(tuneOn != 0);
-        assert(b.link.takeResult() == Rt11Link::Result::Success);
+        assert(b.link.takeResult() == TunerLink::Result::Success);
         assert(!b.link.busy() && !b.link.tunePinLow());
     }
 
@@ -48,7 +48,7 @@ int main() {
         Bench b;
         assert(b.link.requestTune(b.now));
         b.run(4000, [](uint32_t) { return false; }, [](uint32_t) { return false; });
-        assert(b.link.takeResult() == Rt11Link::Result::Failed);
+        assert(b.link.takeResult() == TunerLink::Result::Failed);
         assert(!b.link.busy() && !b.link.tunePinLow());
     }
 
@@ -59,11 +59,11 @@ int main() {
         uint32_t base = 0;
         auto tuneLed = [&](uint32_t t) { return base && t >= base && t < base + 1000; };
         for (int i = 0; i < 800 && !base; ++i) {
-            if (b.link.state() == Rt11Link::State::WaitStart) base = b.now + 50;
+            if (b.link.state() == TunerLink::State::WaitStart) base = b.now + 50;
             b.run(5, tuneLed, [](uint32_t) { return false; });
         }
         b.run(3000, tuneLed, [](uint32_t) { return false; });
-        assert(b.link.takeResult() == Rt11Link::Result::Failed);
+        assert(b.link.takeResult() == TunerLink::Result::Failed);
     }
 
     // A dim (modulated) 1.5 LED is classified as 1.5-2.2:1 and counts as success.
@@ -74,12 +74,12 @@ int main() {
         auto tuneLed = [&](uint32_t t) { return base && t >= base && t < base + 500; };
         auto dim = [&](uint32_t t) { return base && t >= base + 500 && (t / 5) % 2 == 0; };
         for (int i = 0; i < 800 && !base; ++i) {
-            if (b.link.state() == Rt11Link::State::WaitStart) base = b.now + 50;
+            if (b.link.state() == TunerLink::State::WaitStart) base = b.now + 50;
             b.run(5, tuneLed, dim);
         }
         b.run(3000, tuneLed, dim);
-        assert(b.link.takeResult() == Rt11Link::Result::Success);
-        assert(b.link.swr() == Rt11Link::Swr::Between15And22);
+        assert(b.link.takeResult() == TunerLink::Result::Success);
+        assert(b.link.swr() == TunerLink::Swr::Between15And22);
     }
 
     // The tune pin is never held low longer than the pulse, even if the tuner hangs.
@@ -92,7 +92,7 @@ int main() {
             b.run(5, [](uint32_t) { return true; }, [](uint32_t) { return false; });
         }
         assert(lowMs <= 200);
-        assert(b.link.takeResult() == Rt11Link::Result::Failed);  // tune LED stuck on: max time
+        assert(b.link.takeResult() == TunerLink::Result::Failed);  // tune LED stuck on: max time
     }
 
     // Bypass is a bounded pulse, refused while tuning, and abort releases everything.

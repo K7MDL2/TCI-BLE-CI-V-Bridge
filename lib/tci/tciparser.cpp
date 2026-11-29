@@ -65,6 +65,11 @@ void TciMessageParser::process(const char* message, size_t length) {
                             }
                         }
                     }
+                    else if (equalsIgnoreCase(cmdStart, cmdLen, "TX_FREQUENCY")) {
+                        if (argCount == 1 && parseDouble(argStarts[0], argLens[0], a3d) && txFrequencyHandler) {
+                            txFrequencyHandler(a3d);
+                        }
+                    }
                     else if (equalsIgnoreCase(cmdStart, cmdLen, "TRX") || equalsIgnoreCase(cmdStart, cmdLen, "TUNE")) {
                         bool state = false;
                         if (argCount >= 2 && parseUint32(argStarts[0], argLens[0], a1)

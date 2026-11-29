@@ -37,31 +37,31 @@
 #define GPA100_BLE_ADDR "aa:aa:1c:05:21:da"
 #endif
 
-// RT-11 DB-9 interface. Off by default: pins stay untouched (simulation only).
-#ifndef RT11_HW_ENABLED
-#define RT11_HW_ENABLED 0
+// Tuner DB-9 interface (LDG RT-11 profile). Off by default: pins stay untouched (simulation only).
+#ifndef TUNER_HW_ENABLED
+#define TUNER_HW_ENABLED 0
 #endif
 // Open-drain outputs, pulled low only (momentary ground on the tuner pin).
-#ifndef RT11_PIN_BYPASS      // DB-9 pin 2
-#define RT11_PIN_BYPASS 15
+#ifndef TUNER_PIN_BYPASS      // DB-9 pin 2
+#define TUNER_PIN_BYPASS 15
 #endif
-#ifndef RT11_PIN_TUNE        // DB-9 pin 3
-#define RT11_PIN_TUNE 16
+#ifndef TUNER_PIN_TUNE        // DB-9 pin 3
+#define TUNER_PIN_TUNE 16
 #endif
 // 1: GPIO drives a ULN2803A/transistor input (high = tuner pin grounded, add a 10k
 // pulldown on the input so a floating GPIO at boot is harmless).
 // 0: GPIO is wired straight to the tuner pin as open-drain (low = grounded).
-#ifndef RT11_OUT_VIA_DRIVER
-#define RT11_OUT_VIA_DRIVER 1
+#ifndef TUNER_OUT_VIA_DRIVER
+#define TUNER_OUT_VIA_DRIVER 1
 #endif
 // DB-9 pins 5 and 6 (5 V, about 2 V with an LED fitted) drive ULN2803A inputs. The
 // open-collector outputs go to these GPIOs with a pullup to 3.3 V, so the inputs are
 // active low: LOW means the tuner LED line is on.
-#ifndef RT11_PIN_TUNE_LED    // DB-9 pin 5 (tuning in progress)
-#define RT11_PIN_TUNE_LED 6
+#ifndef TUNER_PIN_TUNE_LED    // DB-9 pin 5 (tuning in progress)
+#define TUNER_PIN_TUNE_LED 6
 #endif
-#ifndef RT11_PIN_SWR_LED     // DB-9 pin 6 (on while SWR is below about 2.6:1, no PWM seen)
-#define RT11_PIN_SWR_LED 7
+#ifndef TUNER_PIN_SWR_LED     // DB-9 pin 6 (on while SWR is below about 2.6:1, no PWM seen)
+#define TUNER_PIN_SWR_LED 7
 #endif
 
 // Reserved GPIOs, not driven by the firmware yet. Prototype is operated from the

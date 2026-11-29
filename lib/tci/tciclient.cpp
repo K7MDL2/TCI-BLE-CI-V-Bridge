@@ -29,6 +29,9 @@ TCIClient::TCIClient(const char* host, uint16_t port)
     parser.setTuneHandler([this](uint32_t trx, bool state) {
         if (tuneCallback) tuneCallback(trx, state);
     });
+    parser.setTxFrequencyHandler([this](double hz) {
+        if (txFrequencyCallback) txFrequencyCallback(hz);
+    });
     parser.setVfoHandler([this](uint32_t arg1, uint32_t arg2, double arg3) {
         onVfoChanged(arg1, arg2, arg3);
     });

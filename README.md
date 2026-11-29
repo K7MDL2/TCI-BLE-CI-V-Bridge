@@ -29,7 +29,7 @@ More tuners and amplifiers may be added over time.
 
 Everything except tuning is useful on its own. The **tune feature is disabled by
 default** so the controller can be used by anyone who cannot or does not want to
-use a tuner. Enable it with the `rt11 enable` console command (see below). The
+use a tuner. Enable it with the `tuner enable` console command (see below). The
 setting is stored in flash.
 
 Tuning is still a simulation plus bench-test code: do not rely on it for
@@ -42,7 +42,7 @@ The GPA-100 is a Bluetooth LE serial bridge (service `0xFFE0`, characteristic
 `0xFFE1`). The ESP32 connects to it as the BLE client and answers the amplifier's
 CI-V polls as if it were an IC-705 (address `0xA4`, controller `0xE0`):
 
-- `03` (read frequency) is answered with the current TCI VFO A frequency.
+- `03` (read frequency) is answered with the current TCI TX frequency.
 - `1C 00` (transmit status) is answered "receive".
 - A frequency frame is also sent whenever the TCI frequency changes.
 
@@ -55,9 +55,10 @@ Set up:
    devices; look for service `0xffe0`.
 3. Set the TCI server with `tci HOST PORT`.
 
-The amplifier follows the main VFO (receiver 0, VFO A) only; split and a separate TX
-frequency are not handled. If the amplifier only allows one BLE connection, close
-any phone or PC app connected to it.
+The amplifier follows the TCI `tx_frequency` (VFO B when split is on, otherwise VFO A),
+so the band is correct for transmit in split operation. If the server never sends
+`tx_frequency`, it falls back to VFO A. If the amplifier only allows one BLE
+connection, close any phone or PC app connected to it.
 
 ## Configuration
 
@@ -70,8 +71,8 @@ do not commit credentials) and set:
 | `SIM_TCP_ENABLED` | `1` for the line console on TCP port 7373 (password protected) |
 | `WEB_ENABLED` / `WEB_PORT` | `1` for the web page (default port 80, password protected) |
 | `GPA100_BLE_ENABLED` / `GPA100_BLE_ADDR` | GPA-100 BLE link and its address |
-| `RT11_HW_ENABLED` | `1` to build the RT-11 DB-9 interface (tune still needs `rt11 enable`) |
-| `RT11_OUT_VIA_DRIVER` | `1` (default): GPIO high grounds the tuner pin through a ULN2803A input |
+| `TUNER_HW_ENABLED` | `1` to build the tuner DB-9 interface (LDG RT-11 profile; tune still needs `tuner enable`) |
+| `TUNER_OUT_VIA_DRIVER` | `1` (default): GPIO high grounds the tuner pin through a ULN2803A input |
 
 `config.local.h` overrides `-D` build flags, so edit it rather than using
 `PLATFORMIO_BUILD_FLAGS`.
@@ -134,9 +135,9 @@ command box that accepts the same commands as the console.
 | `amp scan` | Scan 8 s for BLE devices |
 | `dim [0-255]` | LED brightness (saved to flash) |
 | `ledtest` | Light each LED in turn |
-| `rt11 enable` / `rt11 disable` | Enable or disable the tune feature (saved to flash, default disabled) |
-| `rt11` | Tune feature and RT-11 link state |
-| `rt11 tune` / `bypass` / `abort` | Bench control of the tuner (feature must be enabled) |
+| `tuner enable` / `tuner disable` | Enable or disable the tune feature (saved to flash, default disabled; `rt11` still works as an alias) |
+| `tuner` | Tune feature and tuner link state |
+| `tuner tune` / `bypass` / `abort` | Bench control of the tuner (feature must be enabled) |
 | `power on/off`, `ptt on/off`, `rf FWD REV`, `tune`, `done ok/fail`, `reset` | Simulator controls |
 
 When the tune feature is disabled, TCI `tune` events are ignored and the tuner pins
@@ -151,7 +152,7 @@ never hold low), 4 Auto/Semi, 5 Tune LED, 6 1.5 LED, 7 radio out (leave open), 8
 The control lines go through ULN2803A inputs on the band decoder PCB (open collector
 outputs, no external pullups):
 
-- GPIO 15 (`RT11_PIN_BYPASS`) and GPIO 16 (`RT11_PIN_TUNE`) drive the ULN inputs for
+- GPIO 15 (`TUNER_PIN_BYPASS`) and GPIO 16 (`TUNER_PIN_TUNE`) drive the ULN inputs for
   pins 2 and 3.
 - Tuner pins 5 and 6 (LED lines, 5 V open circuit) go to ULN inputs. The outputs read
   on GPIO 6 and 7 with the ESP32 internal pullups, so they are active low.
@@ -192,7 +193,7 @@ The platform-independent logic can be built and run with a host C++ compiler:
 
 ```
 g++ -std=c++17 -static -Iinclude test/gpa100_civ_test.cpp src/gpa100_civ.cpp -o civ_test
-g++ -std=c++17 -I include src/rt11_link.cpp test/rt11_link_test.cpp -o rt11_link_test
+g++ -std=c++17 -I include src/tuner_link.cpp test/tuner_link_test.cpp -o tuner_link_test
 g++ -std=c++11 -I include src/simulator.cpp test/simulator_test.cpp -o simulator_test
 ```
 

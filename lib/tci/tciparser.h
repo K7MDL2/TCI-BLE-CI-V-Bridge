@@ -31,7 +31,9 @@ public:
     using ModulationsListHandler = std::function<void(const std::vector<String>&)>;
 
     using StateHandler = std::function<void(uint32_t, bool)>;
+    using TxFrequencyHandler = std::function<void(double)>;
 
+    void setTxFrequencyHandler(TxFrequencyHandler handler) { txFrequencyHandler = handler; }
     void setTrxHandler(StateHandler handler) { trxHandler = handler; }
     void setTuneHandler(StateHandler handler) { tuneHandler = handler; }
     void setVfoHandler(VfoHandler handler) { vfoHandler = handler; }
@@ -46,6 +48,7 @@ public:
     void process(const char* message, size_t length);
 
 private:
+    TxFrequencyHandler txFrequencyHandler;
     StateHandler trxHandler;
     StateHandler tuneHandler;
     VfoHandler vfoHandler;

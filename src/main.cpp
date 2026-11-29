@@ -10,7 +10,7 @@
 #include <WebServer.h>
 #endif
 #include "simulator.h"
-#include "rt11_link.h"
+#include "tuner_link.h"
 #include "gpa100_ble.h"
 #include "tciclient.h"
 
@@ -58,7 +58,7 @@ static bool parseNumber(const char* token, float& value) {
 
 static void updateLeds();
 
-static Preferences prefs;
+static Preferences prefs;  // namespace "rt11" is the original name, kept so saved settings survive
 
 static void loadTciTarget() {
     prefs.begin("rt11", true);
@@ -108,9 +108,10 @@ static bool saveDim(uint8_t duty) {
     return ok;
 }
 
-// The tune feature (RT-11 control and TCI tune handling) is off until enabled with
-// 'rt11 enable'; the amplifier band following works without it.
+// The tune feature (tuner control and TCI tune handling) is off until enabled with
+// 'tuner enable'; the amplifier band following works without it.
 static bool tuneEnabled = false;
+static bool txFreqSeen = false;
 
 static void loadTuneEnabled() {
     prefs.begin("rt11", true);
@@ -125,61 +126,61 @@ static bool saveTuneEnabled(bool enabled) {
     return ok;
 }
 
-#if RT11_HW_ENABLED
-static Rt11Link rt11;
-static bool rt11SimTune = false; // link tune started on behalf of the simulator
-static bool rt11Bench = false;   // link tune started from the console
+#if TUNER_HW_ENABLED
+static TunerLink tuner;
+static bool tunerSimTune = false; // link tune started on behalf of the simulator
+static bool tunerBench = false;   // link tune started from the console
 
 // Grounds (true) or releases (false) a tuner control line.
-static void rt11Drive(uint8_t pin, bool ground) {
-#if RT11_OUT_VIA_DRIVER
+static void tunerDrive(uint8_t pin, bool ground) {
+#if TUNER_OUT_VIA_DRIVER
     digitalWrite(pin, ground ? HIGH : LOW);
 #else
     digitalWrite(pin, ground ? LOW : HIGH);
 #endif
 }
 
-static void rt11Begin() {
+static void tunerBegin() {
     // Write the released level before enabling the output so the tuner never sees a ground.
-    rt11Drive(RT11_PIN_BYPASS, false);
-    rt11Drive(RT11_PIN_TUNE, false);
-#if RT11_OUT_VIA_DRIVER
-    pinMode(RT11_PIN_BYPASS, OUTPUT);
-    pinMode(RT11_PIN_TUNE, OUTPUT);
+    tunerDrive(TUNER_PIN_BYPASS, false);
+    tunerDrive(TUNER_PIN_TUNE, false);
+#if TUNER_OUT_VIA_DRIVER
+    pinMode(TUNER_PIN_BYPASS, OUTPUT);
+    pinMode(TUNER_PIN_TUNE, OUTPUT);
 #else
-    pinMode(RT11_PIN_BYPASS, OUTPUT_OPEN_DRAIN);
-    pinMode(RT11_PIN_TUNE, OUTPUT_OPEN_DRAIN);
+    pinMode(TUNER_PIN_BYPASS, OUTPUT_OPEN_DRAIN);
+    pinMode(TUNER_PIN_TUNE, OUTPUT_OPEN_DRAIN);
 #endif
-    pinMode(RT11_PIN_TUNE_LED, INPUT_PULLUP);
-    pinMode(RT11_PIN_SWR_LED, INPUT_PULLUP);
+    pinMode(TUNER_PIN_TUNE_LED, INPUT_PULLUP);
+    pinMode(TUNER_PIN_SWR_LED, INPUT_PULLUP);
 }
 
 // The ULN2803A inverts, so a tuner LED line that is on reads LOW.
-static bool rt11LedOn(uint8_t pin) { return digitalRead(pin) == LOW; }
+static bool tunerLedOn(uint8_t pin) { return digitalRead(pin) == LOW; }
 
-static void rt11Loop() {
+static void tunerLoop() {
     if (!tuneEnabled) return;
     const uint32_t now = millis();
     // The simulator reaches Tuning after the quiet line; the carrier (ptt) must be on.
-    if (sim.state() == Simulator::State::Tuning && sim.ptt() && !rt11.busy() && !rt11SimTune &&
-        !rt11Bench && rt11.requestTune(now)) {
-        rt11SimTune = true;
-        Serial.println("RT-11 tune pulse requested");
+    if (sim.state() == Simulator::State::Tuning && sim.ptt() && !tuner.busy() && !tunerSimTune &&
+        !tunerBench && tuner.requestTune(now)) {
+        tunerSimTune = true;
+        Serial.println("Tuner tune pulse requested");
     }
-    rt11.update(now, rt11LedOn(RT11_PIN_TUNE_LED), rt11LedOn(RT11_PIN_SWR_LED));
-    rt11Drive(RT11_PIN_TUNE, rt11.tunePinLow());
-    rt11Drive(RT11_PIN_BYPASS, rt11.bypassPinLow());
-    if (rt11SimTune && sim.state() != Simulator::State::Tuning) {
-        rt11.abort();
-        rt11SimTune = false;
+    tuner.update(now, tunerLedOn(TUNER_PIN_TUNE_LED), tunerLedOn(TUNER_PIN_SWR_LED));
+    tunerDrive(TUNER_PIN_TUNE, tuner.tunePinLow());
+    tunerDrive(TUNER_PIN_BYPASS, tuner.bypassPinLow());
+    if (tunerSimTune && sim.state() != Simulator::State::Tuning) {
+        tuner.abort();
+        tunerSimTune = false;
     }
-    const Rt11Link::Result result = rt11.takeResult();
-    if (result == Rt11Link::Result::None) return;
-    Serial.printf("RT-11 tune %s swr=%s\n", result == Rt11Link::Result::Success ? "ok" : "failed",
-                  Rt11Link::swrName(rt11.swr()));
-    if (rt11SimTune) sim.finishTune(result == Rt11Link::Result::Success);
-    rt11SimTune = false;
-    rt11Bench = false;
+    const TunerLink::Result result = tuner.takeResult();
+    if (result == TunerLink::Result::None) return;
+    Serial.printf("Tuner tune %s swr=%s\n", result == TunerLink::Result::Success ? "ok" : "failed",
+                  TunerLink::swrName(tuner.swr()));
+    if (tunerSimTune) sim.finishTune(result == TunerLink::Result::Success);
+    tunerSimTune = false;
+    tunerBench = false;
 }
 #endif
 
@@ -248,7 +249,7 @@ static void handleLine(char* line, Print& out) {
         showStatus(out);
         return;
     } else if (!strcmp(command, "help") && !arg) {
-        out.println("SIM commands: status | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset |         ledtest | tci [HOST PORT] | dim [0-255] | rt11 [enable|disable|tune|bypass|abort] | amp [freq HZ] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
+        out.println("SIM commands: status | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset |         ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
                 return;
             } else if (!strcmp(command, "dim") && !arg2) {
                 if (arg) {
@@ -330,51 +331,51 @@ static void handleLine(char* line, Print& out) {
         out.println("GPA-100 BLE disabled (set GPA100_BLE_ENABLED 1)");
 #endif
         return;
-    } else if (!strcmp(command, "rt11") && !arg2) {
+    } else if ((!strcmp(command, "tuner") || !strcmp(command, "rt11")) && !arg2) {
         if (arg && (!strcmp(arg, "enable") || !strcmp(arg, "disable"))) {
             const bool enable = !strcmp(arg, "enable");
-#if RT11_HW_ENABLED
-            if (enable && !tuneEnabled) rt11Begin();
+#if TUNER_HW_ENABLED
+            if (enable && !tuneEnabled) tunerBegin();
             if (!enable) {
-                rt11.abort();
-                rt11SimTune = rt11Bench = false;
-                rt11Drive(RT11_PIN_TUNE, false);
-                rt11Drive(RT11_PIN_BYPASS, false);
+                tuner.abort();
+                tunerSimTune = tunerBench = false;
+                tunerDrive(TUNER_PIN_TUNE, false);
+                tunerDrive(TUNER_PIN_BYPASS, false);
             }
 #else
             if (enable) {
-                out.println("ERROR RT-11 hardware not built in (RT11_HW_ENABLED 0)");
+                out.println("ERROR tuner hardware not built in (TUNER_HW_ENABLED 0)");
                 return;
             }
 #endif
             tuneEnabled = enable;
             if (!saveTuneEnabled(enable)) out.println("WARNING could not save to flash");
         } else if (arg && !tuneEnabled) {
-            out.println("ERROR tune feature is disabled: use 'rt11 enable'");
+            out.println("ERROR tune feature is disabled: use 'tuner enable'");
             return;
         }
         out.printf("Tune feature %s\n", tuneEnabled ? "enabled" : "disabled");
-#if RT11_HW_ENABLED
+#if TUNER_HW_ENABLED
         if (arg && (!strcmp(arg, "enable") || !strcmp(arg, "disable"))) {
             // handled above
         } else if (arg && !strcmp(arg, "tune")) {
             // Bench use: requires RF from the radio's own tune carrier.
-            if (rt11.requestTune(millis())) rt11Bench = true;
+            if (tuner.requestTune(millis())) tunerBench = true;
             else out.println("ERROR link busy");
         } else if (arg && !strcmp(arg, "bypass")) {
-            if (!rt11.requestBypass(millis())) out.println("ERROR link busy");
+            if (!tuner.requestBypass(millis())) out.println("ERROR link busy");
         } else if (arg && !strcmp(arg, "abort")) {
-            rt11.abort();
-            rt11SimTune = rt11Bench = false;
+            tuner.abort();
+            tunerSimTune = tunerBench = false;
         } else if (arg) {
-            out.println("ERROR usage: rt11 [enable|disable|tune|bypass|abort]");
+            out.println("ERROR usage: tuner [enable|disable|tune|bypass|abort]");
             return;
         }
-        out.printf("RT-11 link state=%s swr=%s tune_led=%u swr_led=%u\n",
-                   Rt11Link::stateName(rt11.state()), Rt11Link::swrName(rt11.swr()),
-                   rt11LedOn(RT11_PIN_TUNE_LED), rt11LedOn(RT11_PIN_SWR_LED));
+        out.printf("Tuner link state=%s swr=%s tune_led=%u swr_led=%u\n",
+                   TunerLink::stateName(tuner.state()), TunerLink::swrName(tuner.swr()),
+                   tunerLedOn(TUNER_PIN_TUNE_LED), tunerLedOn(TUNER_PIN_SWR_LED));
 #else
-        out.println("RT-11 hardware disabled (build with RT11_HW_ENABLED=1)");
+        out.println("Tuner hardware disabled (build with TUNER_HW_ENABLED=1)");
 #endif
         return;
     } else if (!arg && !strcmp(command, "reset")) {
@@ -413,9 +414,9 @@ static void readLines(Stream& input, Print& output, LineBuffer& line) {
 }
 
 static void updateLeds() {
-    // With the RT-11 hardware enabled the 10G LED mirrors the tuner's 1.5 SWR LED line.
-#if RT11_HW_ENABLED
-    const bool tunerSwrLed = tuneEnabled ? rt11LedOn(RT11_PIN_SWR_LED) : sim.rfPresent();
+    // With the tuner hardware enabled the 10G LED mirrors the tuner's 1.5 SWR LED line.
+#if TUNER_HW_ENABLED
+    const bool tunerSwrLed = tuneEnabled ? tunerLedOn(TUNER_PIN_SWR_LED) : sim.rfPresent();
 #else
     const bool tunerSwrLed = sim.rfPresent();
 #endif
@@ -479,7 +480,7 @@ static void webBegin() {
     web.on("/status", HTTP_GET, [] {
         if (!webAuthorized()) return;
         StringPrint out;
-        for (const char* cmd : {"status", "tci", "amp", "rt11"}) runCommand(cmd, out);
+        for (const char* cmd : {"status", "tci", "amp", "tuner"}) runCommand(cmd, out);
         web.send(200, "text/plain", out.text);
     });
     web.on("/cmd", HTTP_POST, [] {
@@ -504,8 +505,8 @@ void setup() {
 #if GPA100_BLE_ENABLED
     gpa100ble::begin(GPA100_BLE_ADDR);
 #endif
-#if RT11_HW_ENABLED
-    if (tuneEnabled) rt11Begin();
+#if TUNER_HW_ENABLED
+    if (tuneEnabled) tunerBegin();
 #endif
     updateLeds();
     loadTciTarget();
@@ -514,6 +515,7 @@ void setup() {
     showStatus(Serial);
 
     tci.setStatusChangeCallback([](TCIClient::Status status) {
+        if (status != TCIClient::Status::Connected) txFreqSeen = false;
         Serial.printf("TCI status=%s\n", status == TCIClient::Status::Connected ? "connected" :
                       status == TCIClient::Status::Connecting ? "connecting" : "disconnected");
     });
@@ -541,8 +543,8 @@ void setup() {
                           "sim tune started");
         } else if (tuneStarted) {
             tuneStarted = false;
-#if RT11_HW_ENABLED
-            rt11.abort();
+#if TUNER_HW_ENABLED
+            tuner.abort();
             const bool ok = sim.cancelTune() || (sim.state() == Simulator::State::Tuning && sim.finishTune(false));
 #else
             const bool ok = sim.cancelTune() || (sim.state() == Simulator::State::Tuning && sim.finishTune(true));
@@ -554,8 +556,15 @@ void setup() {
         Serial.printf("TCI VFO receiver=%u channel=%u frequency=%.0f Hz (monitor only)\n",
                       static_cast<unsigned>(receiver), static_cast<unsigned>(channel), frequency);
 #if GPA100_BLE_ENABLED
-        // Amplifier follows the main VFO (receiver 0, VFO A).
-        if (receiver == 0 && channel == 0) gpa100ble::setFrequency(static_cast<uint64_t>(frequency));
+        // Fallback when the server never reports tx_frequency: follow the main VFO (receiver 0, VFO A).
+        if (receiver == 0 && channel == 0 && !txFreqSeen) gpa100ble::setFrequency(static_cast<uint64_t>(frequency));
+#endif
+    });
+    tci.setTxFrequencyCallback([](double frequency) {
+#if GPA100_BLE_ENABLED
+        // The TX frequency is VFO B when split is on, otherwise VFO A, so the amp band follows split.
+        txFreqSeen = true;
+        if (frequency > 0) gpa100ble::setFrequency(static_cast<uint64_t>(frequency));
 #endif
     });
     if (SIM_WIFI_SSID[0]) {
@@ -614,8 +623,8 @@ void loop() {
 #if GPA100_BLE_ENABLED
     gpa100ble::loop();
 #endif
-#if RT11_HW_ENABLED
-    rt11Loop();
+#if TUNER_HW_ENABLED
+    tunerLoop();
 #endif
     readLines(Serial, Serial, serialLine);
 #if WEB_ENABLED

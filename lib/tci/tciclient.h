@@ -110,6 +110,7 @@ public:
     void setTrxCallback(StateCallback callback) { trxCallback = callback; }
     void setTuneCallback(StateCallback callback) { tuneCallback = callback; }
     void setVfoChangedCallback(VfoChangedCallback callback);
+    void setTxFrequencyCallback(std::function<void(double)> callback) { txFrequencyCallback = callback; }
 
     void setProtocolCallback(ProtocolCallback callback);
 
@@ -133,6 +134,7 @@ private:
     RawCallback rawCallback;
     StateCallback trxCallback;
     StateCallback tuneCallback;
+    std::function<void(double)> txFrequencyCallback;
     VfoChangedCallback vfoChangedCallback;
     ProtocolCallback protocolCallback;
     DeviceCallback deviceCallback;

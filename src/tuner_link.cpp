@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "rt11_link.h"
+#include "tuner_link.h"
 
-bool Rt11Link::requestTune(uint32_t now) {
+bool TunerLink::requestTune(uint32_t now) {
     if (busy() || bypassPulse_) return false;
     result_ = Result::None;
     state_ = State::Settling;
@@ -9,32 +9,32 @@ bool Rt11Link::requestTune(uint32_t now) {
     return true;
 }
 
-bool Rt11Link::requestBypass(uint32_t now) {
+bool TunerLink::requestBypass(uint32_t now) {
     if (busy() || bypassPulse_) return false;
     bypassPulse_ = true;
     bypassUntil_ = now + timing_.pulseMs;
     return true;
 }
 
-void Rt11Link::abort() {
+void TunerLink::abort() {
     state_ = State::Idle;
     tunePulse_ = false;
     result_ = Result::None;
 }
 
-void Rt11Link::finish(Result result) {
+void TunerLink::finish(Result result) {
     state_ = State::Idle;
     tunePulse_ = false;
     result_ = result;
 }
 
-Rt11Link::Result Rt11Link::takeResult() {
+TunerLink::Result TunerLink::takeResult() {
     const Result result = result_;
     result_ = Result::None;
     return result;
 }
 
-void Rt11Link::updateDuty(uint32_t now, bool swrLed) {
+void TunerLink::updateDuty(uint32_t now, bool swrLed) {
     if (!windowActive_) {
         windowActive_ = true;
         windowStart_ = now;
@@ -50,7 +50,7 @@ void Rt11Link::updateDuty(uint32_t now, bool swrLed) {
     swr_ = percent >= 85 ? Swr::Below15 : percent >= 15 ? Swr::Between15And22 : Swr::Above22;
 }
 
-void Rt11Link::update(uint32_t now, bool tuneLed, bool swrLed) {
+void TunerLink::update(uint32_t now, bool tuneLed, bool swrLed) {
     updateDuty(now, swrLed);
     if (bypassPulse_ && reached(now, bypassUntil_)) bypassPulse_ = false;
 
@@ -99,7 +99,7 @@ void Rt11Link::update(uint32_t now, bool tuneLed, bool swrLed) {
     }
 }
 
-const char* Rt11Link::stateName(State state) {
+const char* TunerLink::stateName(State state) {
     switch (state) {
         case State::Idle: return "idle";
         case State::Settling: return "settling";
@@ -111,7 +111,7 @@ const char* Rt11Link::stateName(State state) {
     return "invalid";
 }
 
-const char* Rt11Link::swrName(Swr swr) {
+const char* TunerLink::swrName(Swr swr) {
     switch (swr) {
         case Swr::Unknown: return "unknown";
         case Swr::Below15: return "<1.5";
