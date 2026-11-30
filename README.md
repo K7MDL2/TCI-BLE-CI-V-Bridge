@@ -199,7 +199,9 @@ it accepts one client at a time.
 with user `admin` and the password (HTTP Basic, unencrypted). It shows live status
 (refreshed every 2 s: simulator, TCI target, GPA-100 link, tune feature and antenna
 switch) and has a command box that accepts the same commands as the console. The
-antenna settings page edits the frequency ranges and switch outputs.
+antenna settings page edits the frequency ranges and switch outputs. The controls page
+(`/control`) has a button or a small form for every console command except `login` and
+`passwd reset`, and shows each command's reply.
 
 <img width="918" height="522" alt="image" src="https://github.com/user-attachments/assets/e0dba4d6-07c0-4f13-84bc-c7fe6d3e5042" />
 

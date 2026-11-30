@@ -438,7 +438,7 @@ static void handleLine(char* line, Print& out) {
         showAntennaStatus(out);
         return;
     } else if (!strcmp(command, "help") && !arg) {
-        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | vhfblock on|off | ptt reset | scan] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
+        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | vhfblock on|off | ptt reset | probe | civ HEX | scan] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
         return;
             } else if (!strcmp(command, "dim") && !arg2) {
                 if (arg) {
@@ -799,7 +799,7 @@ static const char kWebPage[] PROGMEM = R"html(<!doctype html>
 <style>body{font-family:sans-serif;max-width:50em;margin:1em auto;padding:0 1em}
 pre{background:#eee;padding:.5em;white-space:pre-wrap}input{width:70%}</style>
 <h1>TCI-BLE-CI-V-Bridge</h1>
-<p><a href="/antenna">Antenna switch settings</a></p>
+<p><a href="/control">Controls (all commands)</a> | <a href="/antenna">Antenna switch settings</a></p>
 <h2>Status</h2><pre id=s>...</pre>
 <h2>Command</h2>
 <form id=f><input id=c autofocus placeholder="help"> <button>Send</button></form>
@@ -908,6 +908,106 @@ document.getElementById('form').onsubmit=async event=>{
 load().catch(error=>message.textContent='Could not load settings: '+error);
 </script>)html";
 
+static const char kControlPage[] PROGMEM = R"html(<!doctype html>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>Controls - TCI-BLE-CI-V-Bridge</title>
+<style>
+body{font-family:sans-serif;max-width:60em;margin:1em auto;padding:0 1em}
+fieldset{margin:1em 0}legend{font-weight:bold}
+form{margin:.4em 0;display:flex;flex-wrap:wrap;gap:.4em;align-items:center;padding:.2em .4em;border-radius:4px}
+form span{color:#555;flex:1 1 14em}
+input{width:9em}button{padding:.35em .8em}
+pre{background:#eee;padding:.5em;white-space:pre-wrap;position:sticky;bottom:0;border:1px solid #bbb;min-height:3em}
+</style>
+<h1>Controls</h1>
+<p><a href="/">Back to status</a> | <a href="/antenna">Antenna switch settings</a></p>
+<div id=groups></div>
+<h2>Last reply</h2><pre id=out>(none)</pre>
+<script>
+// [button label, command template ({} = a field), description, field placeholders, confirm?]
+const G=[
+['Status',[
+ ['status','status','Simulator and LED state'],
+ ['antenna','antenna','Frequency to antenna output selection'],
+ ['help','help','Console help text']]],
+['TCI server',[
+ ['Show','tci','Current TCI target'],
+ ['Set','tci {} {}','Host and port, saved to flash',['host','port']]]],
+['GPA-100 amplifier',[
+ ['Status','amp','Link status, PTT delay statistics and poll counters'],
+ ['Reset delay stats','amp ptt reset','Clear the PTT delay statistics'],
+ ['VHF block on','amp vhfblock on','DEFAULT. Withhold CI-V PTT at or above 50 MHz (saved)'],
+ ['VHF block off','amp vhfblock off','Always send CI-V PTT (saved)'],
+ ['Send frequency','amp freq {}','Test frequency in Hz',['Hz']],
+ ['Scan BLE','amp scan','Scan 8 s for BLE devices (page waits)'],
+ ['Probe','amp probe','Send read-only CI-V queries; replies appear in the serial log'],
+ ['Send CI-V','amp civ {}','Hex command bytes, e.g. 1C0100. Can change amp state',['hex'],true]]],
+['Tuner',[
+ ['Status','tuner','Tune feature and tuner link state'],
+ ['Enable','tuner enable','Enable the tune feature (saved)'],
+ ['Disable','tuner disable','DEFAULT. Disable the tune feature (saved)'],
+ ['Tune','tuner tune','Bench tune; needs RF from the radio'],
+ ['Bypass','tuner bypass','Bench bypass'],
+ ['Abort','tuner abort','Abort a tune']]],
+['Simulator',[
+ ['Power on','power on','Simulated RT-11 power on'],
+ ['Power off','power off','Simulated RT-11 power off'],
+ ['PTT on','ptt on','Simulated PTT'],
+ ['PTT off','ptt off','Simulated PTT release'],
+ ['RF readings','rf {} {}','Forward and reflected power',['fwd','rev']],
+ ['Tune','tune','Start a simulated tune'],
+ ['Done ok','done ok','Finish the tune successfully'],
+ ['Done fail','done fail','Finish the tune with a failure'],
+ ['Reset fault','reset','Clear a simulator fault']]],
+['LEDs',[
+ ['Show dim','dim','Current LED brightness'],
+ ['Set dim','dim {}','Brightness 0-255, saved (default 19)',['0-255']],
+ ['LED test','ledtest','Light each LED in turn (about 12 s)']]],
+['Password',[
+ ['Change','passwd {} {}','4 to 32 characters, no spaces, saved',['old','new'],false,true]]]];
+const groups=document.getElementById('groups'),out=document.getElementById('out');
+// Rows whose option is active when the /status text matches.
+const ACT={'amp vhfblock on':/vhfblock=on/,'amp vhfblock off':/vhfblock=off/,
+ 'tuner enable':/Tune feature enabled/,'tuner disable':/Tune feature disabled/};
+const rows=[];
+async function refresh(){
+ let t;try{t=await(await fetch('/status')).text()}catch(e){return}
+ for(const [f,tpl] of rows){
+  const on=ACT[tpl]&&ACT[tpl].test(t);
+  f.style.background=on?'#cfe8ff':'';
+  f.title=on?'Active':'';
+ }
+ const m=/LED dim level (\d+)/.exec(t);
+ if(m)for(const [f,tpl] of rows)if(tpl==='dim {}')f.lastChild.textContent='Brightness 0-255, saved (default 19, now '+m[1]+')';
+}
+for(const [title,items] of G){
+ const fs=document.createElement('fieldset'),lg=document.createElement('legend');
+ lg.textContent=title;fs.appendChild(lg);
+ for(const [label,tpl,desc,fields=[],confirmFirst,secret] of items){
+  const f=document.createElement('form'),b=document.createElement('button'),d=document.createElement('span');
+  b.textContent=label;d.textContent=desc;if(desc.startsWith('DEFAULT.')){d.style.fontWeight='bold';d.style.color='#060'}f.appendChild(b);
+  const inputs=fields.map(p=>{const i=document.createElement('input');
+   i.placeholder=p;if(secret)i.type='password';f.appendChild(i);return i});
+  f.appendChild(d);
+  f.onsubmit=async e=>{e.preventDefault();
+   let c=tpl;
+   for(const i of inputs){const v=i.value.trim();
+    if(!v||/\s/.test(v)){out.textContent='Fill in '+i.placeholder+' (no spaces)';return}
+    c=c.replace('{}',v)}
+   if(confirmFirst&&!confirm('Send "'+c+'"?'))return;
+   out.textContent='$ '+(secret?tpl.split(' ')[0]+' ...':c)+'\n...';
+   try{const r=await fetch('/cmd',{method:'POST',body:new URLSearchParams({c})});
+    out.textContent='$ '+(secret?tpl.split(' ')[0]+' ...':c)+'\n'+await r.text()}
+   catch(x){out.textContent='No response: '+x}
+   if(secret)inputs.forEach(i=>i.value='');refresh()};
+  rows.push([f,tpl]);
+  fs.appendChild(f);
+ }
+ groups.appendChild(fs);
+}
+refresh();setInterval(refresh,3000);
+</script>)html";
+
 static void runCommand(const char* text, Print& out) {
     char line[128];
     strlcpy(line, text, sizeof(line));
@@ -927,6 +1027,9 @@ static void webBegin() {
     });
     web.on("/antenna", HTTP_GET, [] {
         if (webAuthorized()) web.send_P(200, "text/html", kAntennaPage);
+    });
+    web.on("/control", HTTP_GET, [] {
+        if (webAuthorized()) web.send_P(200, "text/html", kControlPage);
     });
     web.on("/antenna/config", HTTP_GET, [] {
         if (!webAuthorized()) return;
@@ -948,7 +1051,7 @@ static void webBegin() {
     web.on("/status", HTTP_GET, [] {
         if (!webAuthorized()) return;
         StringPrint out;
-        for (const char* cmd : {"status", "antenna", "tci", "amp", "tuner"}) runCommand(cmd, out);
+        for (const char* cmd : {"status", "antenna", "tci", "amp", "tuner", "dim"}) runCommand(cmd, out);
         web.send(200, "text/plain", out.text);
     });
     web.on("/cmd", HTTP_POST, [] {
