@@ -24,6 +24,8 @@ static uint8_t ledDuty = 19; // 8-bit PWM duty; default approximates 600/8192 fr
 static Simulator sim;
 static TCIClient tci("", 0);
 static bool tciConfigured = false;
+static bool trxKeyed = false;   // TCI trx 0 transmitting
+static bool tuneKeyed = false;  // TCI trx 0 tune active
 static WiFiServer server(SIM_TCP_PORT);
 static WiFiClient client;
 static bool wifiWasConnected = false;
@@ -295,6 +297,21 @@ static bool saveTuneEnabled(bool enabled) {
     return ok;
 }
 
+#if GPA100_BLE_ENABLED
+static void loadAmpPttBlock() {
+    prefs.begin("rt11", true);
+    gpa100ble::setPttBlock(prefs.getBool("ampblk", true));
+    prefs.end();
+}
+
+static bool saveAmpPttBlock(bool block) {
+    prefs.begin("rt11", false);
+    const bool ok = prefs.putBool("ampblk", block) == 1;
+    prefs.end();
+    return ok;
+}
+#endif
+
 #if TUNER_HW_ENABLED
 static TunerLink tuner;
 static bool tunerSimTune = false; // link tune started on behalf of the simulator
@@ -421,7 +438,7 @@ static void handleLine(char* line, Print& out) {
         showAntennaStatus(out);
         return;
     } else if (!strcmp(command, "help") && !arg) {
-        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
+        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | vhfblock on|off | ptt reset | scan] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
         return;
             } else if (!strcmp(command, "dim") && !arg2) {
                 if (arg) {
@@ -483,6 +500,26 @@ static void handleLine(char* line, Print& out) {
             gpa100ble::scan(out, 8);
             return;
         }
+        if (arg && !strcmp(arg, "probe") && !arg2) {
+            out.println(gpa100ble::startProbe() ? "probing; watch for GPA-100 BLE RX frames other than 1C 00 / 03"
+                                                : "ERROR not connected or already probing");
+            return;
+        }
+        if (arg && !strcmp(arg, "civ") && arg2) {
+            // Hex command body without framing, e.g. "1C0100" sends FE FE E0 A4 1C 00 FD.
+            uint8_t body[16];
+            size_t n = 0;
+            const size_t chars = strlen(arg2);
+            bool valid = chars && chars % 2 == 0 && chars / 2 <= sizeof(body);
+            for (size_t i = 0; valid && i < chars; i += 2) {
+                char pair[3] = {arg2[i], arg2[i + 1], 0};
+                char* end = nullptr;
+                body[n++] = static_cast<uint8_t>(strtoul(pair, &end, 16));
+                valid = !*end;
+            }
+            out.println(valid && gpa100ble::sendCiv(body, n) ? "OK queued" : "ERROR usage: amp civ HEXBYTES (connected, max 16 bytes)");
+            return;
+        }
         if (arg && !strcmp(arg, "freq") && arg2) {
             // Bench test without TCI: report a frequency to the amplifier.
             char* end = nullptr;
@@ -492,8 +529,17 @@ static void handleLine(char* line, Print& out) {
                 return;
             }
             gpa100ble::setFrequency(hz);
+        } else if (arg && !strcmp(arg, "vhfblock") && !arg2) {
+            out.println("ERROR usage: amp vhfblock on|off");
+            return;
+        } else if (arg && !strcmp(arg, "vhfblock") && arg2 && (!strcmp(arg2, "on") || !strcmp(arg2, "off"))) {
+            const bool block = !strcmp(arg2, "on");
+            gpa100ble::setPttBlock(block);
+            if (!saveAmpPttBlock(block)) out.println("WARNING could not save to flash");
+        } else if (arg && !strcmp(arg, "ptt") && arg2 && !strcmp(arg2, "reset")) {
+            gpa100ble::resetPttStats();
         } else if (arg) {
-            out.println("ERROR usage: amp [freq HZ]");
+            out.println("ERROR usage: amp [freq HZ | vhfblock on|off | ptt reset | probe | civ HEX | scan]");
             return;
         }
         out.printf("GPA-100 BLE connected=%u ready=%u frequency=%llu Hz\n", gpa100ble::connected(),
@@ -592,9 +638,22 @@ static void updateLeds() {
 #else
     const bool tunerSwrLed = sim.rfPresent();
 #endif
+    // Green power LED doubles as a link indicator while the tuner is not controlling PTT:
+    // solid = TCI and amplifier BLE both up, slow blink = TCI only, fast blink = BLE only, off = neither.
+    const bool tciUp = tci.isConnected();
+#if GPA100_BLE_ENABLED
+    const bool bleUp = gpa100ble::connected();
+#else
+    const bool bleUp = true;
+#endif
+    const uint32_t blinkPhase = millis();
+    const bool linkLed = tciUp && bleUp ? true : tciUp ? (blinkPhase / 500) % 2 == 0 :
+                         bleUp ? (blinkPhase / 125) % 2 == 0 : false;
+    // Red LED: solid while TCI is transmitting or tuning, flashing on a simulator fault (fault wins).
+    const bool txLed = sim.fault() ? (blinkPhase / 250) % 2 == 0 : trxKeyed || tuneKeyed;
     const bool leds[LED_COUNT] = {
-        sim.ampPath(), sim.ampPath(), sim.paPtt(), sim.controlledPtt(),
-        sim.tuning(), tunerSwrLed, sim.controlledPtt(), sim.fault()
+        sim.ampPath(), sim.ampPath(), false, false,
+        sim.tuning(), tunerSwrLed, sim.controlledPtt() || linkLed, txLed
     };
     for (size_t i = 0; i < LED_COUNT; ++i) {
         // The prototype's green power LED is deliberately dimmer.
@@ -914,6 +973,7 @@ void setup() {
     loadAntennaConfig();
     antennaSwitchBegin();
 #if GPA100_BLE_ENABLED
+    loadAmpPttBlock();
     gpa100ble::begin(GPA100_BLE_ADDR);
 #endif
 #if TUNER_HW_ENABLED
@@ -930,6 +990,10 @@ void setup() {
             txFreqSeen = false;
             setAntennaFrequency(0);
             setAntennaPtt(false);
+            trxKeyed = tuneKeyed = false;
+#if GPA100_BLE_ENABLED
+            gpa100ble::setPtt(false);
+#endif
         }
         Serial.printf("TCI status=%s\n", status == TCIClient::Status::Connected ? "connected" :
                       status == TCIClient::Status::Connecting ? "connecting" : "disconnected");
@@ -942,6 +1006,10 @@ void setup() {
     tci.setTrxCallback([](uint32_t trx, bool tx) {
         if (trx != 0) return;
         setAntennaPtt(tx);
+        trxKeyed = tx;
+#if GPA100_BLE_ENABLED
+        gpa100ble::setPtt(trxKeyed || tuneKeyed);
+#endif
         // A tune still waiting for quiet when PTT drops was requested after keying
         // (Thetis order); the operator has released, so cancel rather than start late.
         if (!tx && sim.cancelTune()) Serial.println("TCI tune cancelled: PTT dropped before line was quiet");
@@ -950,6 +1018,13 @@ void setup() {
                       ok ? "accepted" : "rejected");
     });
     tci.setTuneCallback([](uint32_t trx, bool on) {
+        // Tune keys the transmitter without a TRX message, so the amp must follow it too.
+        if (trx == 0) {
+            tuneKeyed = on;
+#if GPA100_BLE_ENABLED
+            gpa100ble::setPtt(trxKeyed || tuneKeyed);
+#endif
+        }
         if (trx != 0 || !tuneEnabled) return;
         static bool tuneStarted = false;
         if (on) {

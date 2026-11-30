@@ -19,6 +19,11 @@ int main() {
     gpa100::buildFrequencyFrame(144200000, 0xE0, f);
     CHECK(f[5] == 0x00 && f[6] == 0x00 && f[7] == 0x20 && f[8] == 0x44 && f[9] == 0x01);
 
+    uint8_t p[gpa100::kPttFrameSize];
+    const uint8_t pttOn[] = {0xFE, 0xFE, 0xE0, 0xA4, 0x1C, 0x00, 0x01, 0xFD};
+    CHECK(gpa100::buildPttFrame(true, 0xE0, p) == sizeof(pttOn) && !std::memcmp(p, pttOn, sizeof(pttOn)));
+    CHECK(gpa100::buildPttFrame(false, 0xE0, p) == 8 && p[6] == 0x00 && p[7] == 0xFD);
+
     // Pairing handshake: 61 and 62 are echoed, 63 answers paired then access granted.
     const uint8_t hello[] = {0xFE, 0xF1, 0x00, 0x61, 'x', 0xFD};
     CHECK(!gpa100::handleData(hello, sizeof(hello), 0, capture, nullptr));
@@ -37,11 +42,14 @@ int main() {
     CHECK(sent[1].size() == 8 && sent[1][6] == 0xA4);
     sent.clear();
 
-    // Transmit-status poll (1C 00) is answered "receive".
+    // Transmit-status poll (1C 00) is answered with the current PTT state.
     const uint8_t poll[] = {0xFE, 0xFE, 0xA4, 0xE0, 0x1C, 0x00, 0xFD};
     gpa100::handleData(poll, sizeof(poll), 0, capture, nullptr);
     const uint8_t rx[] = {0xFE, 0xFE, 0xE0, 0xA4, 0x1C, 0x00, 0x00, 0xFD};
     CHECK(sent.size() == 1 && sent[0].size() == sizeof(rx) && !std::memcmp(sent[0].data(), rx, sizeof(rx)));
+    sent.clear();
+    gpa100::handleData(poll, sizeof(poll), 0, capture, nullptr, true);
+    CHECK(sent.size() == 1 && sent[0][6] == 0x01);
     sent.clear();
 
     // Frames for other addresses and garbage get no reply.

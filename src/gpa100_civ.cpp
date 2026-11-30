@@ -20,7 +20,13 @@ size_t buildFrequencyFrame(uint64_t hz, uint8_t dest, uint8_t* out) {
     return kFrequencyFrameSize;
 }
 
-bool handleData(const uint8_t* data, size_t length, uint64_t hz, SendFn send, void* context) {
+size_t buildPttFrame(bool tx, uint8_t dest, uint8_t* out) {
+    const uint8_t frame[] = {0xFE, 0xFE, dest, kRadioAddress, 0x1C, 0x00, static_cast<uint8_t>(tx ? 0x01 : 0x00), 0xFD};
+    for (size_t i = 0; i < sizeof(frame); ++i) out[i] = frame[i];
+    return sizeof(frame);
+}
+
+bool handleData(const uint8_t* data, size_t length, uint64_t hz, SendFn send, void* context, bool tx) {
     bool granted = false;
     size_t start = 0;
     for (size_t i = 0; i < length; ++i) {
@@ -44,9 +50,9 @@ bool handleData(const uint8_t* data, size_t length, uint64_t hz, SendFn send, vo
             if (f[4] == 0x03) {
                 send(out, buildFrequencyFrame(hz, f[3], out), context);
             } else if (f[4] == 0x1C && n >= 7 && f[5] == 0x00) {
-                // Transmit status: always report receive (the amp keys itself from PTT).
-                const uint8_t tx[] = {0xFE, 0xFE, f[3], kRadioAddress, 0x1C, 0x00, 0x00, 0xFD};
-                send(tx, sizeof(tx), context);
+                // Transmit status: report the current PTT state, or the amp unkeys on its next poll.
+                const uint8_t status[] = {0xFE, 0xFE, f[3], kRadioAddress, 0x1C, 0x00, static_cast<uint8_t>(tx ? 1 : 0), 0xFD};
+                send(status, sizeof(status), context);
             } else if (f[4] == 0x19 && n >= 7 && f[5] == 0x00) {
                 const uint8_t id[] = {0xFE, 0xFE, f[3], kRadioAddress, 0x19, 0x00, kRadioAddress, 0xFD};
                 send(id, sizeof(id), context);

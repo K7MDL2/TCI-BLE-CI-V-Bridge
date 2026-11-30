@@ -36,6 +36,11 @@
 #ifndef GPA100_BLE_ADDR  // amplifier's public BLE address
 #define GPA100_BLE_ADDR "aa:aa:1c:05:21:da"
 #endif
+// CI-V PTT is withheld from the amplifier at or above this TX frequency in Hz (0 = never withhold).
+// Use it when the amplifier is the HF amp and a transverter band has its own PTT wiring.
+#ifndef GPA100_PTT_MAX_HZ
+#define GPA100_PTT_MAX_HZ 50000000ULL
+#endif
 
 // Tuner DB-9 interface (LDG RT-11 profile). Off by default: pins stay untouched (simulation only).
 #ifndef TUNER_HW_ENABLED

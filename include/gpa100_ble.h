@@ -11,6 +11,17 @@ namespace gpa100ble {
 void begin(const char* address);
 // Latest SDR frequency in Hz; sent to the amplifier when it changes and it is connected.
 void setFrequency(uint64_t hz);
+// Keys or unkeys the amplifier (CI-V 1C 00); sent when connected, withheld at or above GPA100_PTT_MAX_HZ.
+void setPtt(bool tx);
+// Withholds CI-V PTT at or above GPA100_PTT_MAX_HZ when on (the default); main.cpp persists it.
+void setPttBlock(bool block);
+bool pttBlock();
+// Queues one CI-V frame (body = command and data, framed as A4 to E0); false if busy or not connected.
+bool sendCiv(const uint8_t* body, size_t length);
+// Sends a list of read-only CI-V queries about 300 ms apart; replies show as "GPA-100 BLE RX:".
+bool startProbe();
+// Clears the PTT delay statistics shown by printStats().
+void resetPttStats();
 bool connected();
 bool ready();  // connected and serial characteristic found
 uint64_t frequency();

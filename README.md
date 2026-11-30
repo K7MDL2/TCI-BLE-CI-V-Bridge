@@ -46,8 +46,28 @@ The GPA-100 is a Bluetooth LE serial bridge (service `0xFFE0`, characteristic
 CI-V polls as if it were an IC-705 (address `0xA4`, controller `0xE0`):
 
 - `03` (read frequency) is answered with the current TCI TX frequency.
-- `1C 00` (transmit status) is answered "receive".
+- `1C 00` (transmit status) is answered with the current PTT state.
 - A frequency frame is also sent whenever the TCI frequency changes.
+- When TCI reports transmit or tune on transceiver 0, a CI-V PTT frame (`1C 00 01`, or
+  `1C 00 00` on release) is sent, so the amplifier needs no PTT cable. Every frame the
+  amplifier sends is logged as `GPA-100 BLE RX:` to help find other usable commands.
+- CI-V PTT is withheld at or above `GPA100_PTT_MAX_HZ` (default 50 MHz) while `amp vhfblock on`
+  (the default; `amp vhfblock off` always sends it; the setting is saved in flash).
+  Use this when the GPA-100 is only the HF amplifier and a transverter band has its own
+  PTT wiring.
+- `amp` prints the delay from the TCI PTT message to the BLE write being acknowledged
+  (last, average and worst case, key-down and key-up). Run `amp ptt reset`, operate for
+  a while, then run `amp` to find the worst case and set the SDR's PTT lead and hang
+  times above it to avoid hot switching.
+- Observed delays (TCI message to BLE write acknowledged, 12 key cycles on a GPA-100):
+  key-down average about 6 ms, worst 10 ms; key-up average about 5 ms, worst 10 ms.
+  This excludes the amplifier's own relay and keying time, which is not measurable over
+  BLE. Suggested starting points in the SDR: PTT lead (pre-TX delay) of at least 50 ms
+  and PTT hang/release delay of at least 50 ms. That gives several times the measured
+  worst case plus margin for the amplifier relay, and for BLE retries or a busy link
+  (the amplifier polls about every 150 ms, so a lost write may take longer). Confirm on
+  your own setup with `amp ptt reset`, normal operation, then `amp`, and keep the lead
+  and hang times well above the reported worst case.
 
 Set up:
 
@@ -121,6 +141,7 @@ do not commit credentials) and set:
 | `SIM_TCP_ENABLED` | `1` for the line console on TCP port 7373 (password protected) |
 | `WEB_ENABLED` / `WEB_PORT` | `1` for the web page (default port 80, password protected) |
 | `GPA100_BLE_ENABLED` / `GPA100_BLE_ADDR` | GPA-100 BLE link and its address |
+| `GPA100_PTT_MAX_HZ` | CI-V PTT is not sent to the amp at or above this frequency (Hz, 0 = always send) |
 | `TUNER_HW_ENABLED` | `1` to build the tuner DB-9 interface (LDG RT-11 profile; tune still needs `tuner enable`) |
 | `TUNER_OUT_VIA_DRIVER` | `1` (default): GPIO high grounds the tuner pin through a ULN2803A input |
 | `ANTENNA_SWITCH_ENABLED` | `1` to drive the configured antenna-switch GPIOs (current prototype default; example local config uses `0`) |
@@ -190,7 +211,11 @@ antenna settings page edits the frequency ranges and switch outputs.
 | `passwd OLD NEW` | Change the password (4 to 32 characters, no spaces; saved to flash) |
 | `passwd reset` | Reset the password to `0000` (USB serial port only) |
 | `tci [HOST PORT]` | Show or set the TCI server (saved to flash) |
-| `amp` | GPA-100 link status and poll counters |
+| `amp` | GPA-100 link status, PTT delay statistics and poll counters |
+| `amp ptt reset` | Clear the PTT delay statistics |
+| `amp probe` | Send about 60 read-only CI-V queries (0.3 s apart) and log any reply, to find what the amp answers |
+| `amp civ HEX` | Send one CI-V frame from the hex command bytes, e.g. `amp civ 1C0100` sends `FE FE E0 A4 1C 00 FD`; unvetted, can change amp state |
+| `amp vhfblock on\|off` | Withhold (on, default) or always send CI-V PTT at or above 50 MHz; saved in flash |
 | `amp freq HZ` | Send a test frequency to the amplifier |
 | `amp scan` | Scan 8 s for BLE devices |
 | `dim [0-255]` | LED brightness (saved to flash) |
@@ -239,12 +264,12 @@ mirrors the tuner's 1.5 SWR line.
 |---|---:|---|
 | 144 | 35 | Switch 1 selects amplifier (simulated) |
 | 430 | 37 | Switch 2 selects amplifier (simulated) |
-| 1200 | 39 | PA PTT asserted (simulated) |
-| 2300 | 41 | PTT relay selects controller (simulated) |
+| 1200 | 39 | Unused (always off) |
+| 2300 | 41 | Unused (always off) |
 | 5600 | 2 | Tuning or waiting for RF quiet (simulated) |
 | 10G | 42 | Simulated RF present, or tuner 1.5 SWR |
-| Power | 40 | Simulated RT-11 power on |
-| PTT input | 47 | Fault |
+| Power | 40 | Link status: solid = TCI and GPA-100 BLE up, slow blink = TCI only, fast blink = BLE only, off = neither; also lit when the simulated RT-11 power is on |
+| PTT input | 47 | Red: solid while TCI is transmitting or tuning (trx 0), flashing on a fault |
 
 Physical order, left to right: red Fault (47), blue 144, 430, 1200, 2300, 5600, 10G
 (35, 37, 39, 41, 2, 42), green Power (40). The LEDs show commands, not physical
