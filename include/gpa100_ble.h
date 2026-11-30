@@ -16,6 +16,9 @@ void setPtt(bool tx);
 // Withholds CI-V PTT at or above GPA100_PTT_MAX_HZ when on (the default); main.cpp persists it.
 void setPttBlock(bool block);
 bool pttBlock();
+// Logs every received CI-V frame as "GPA-100 BLE RX:" when on. Off by default and not saved.
+void setCivDebug(bool on);
+bool civDebugEnabled();
 // Queues one CI-V frame (body = command and data, framed as A4 to E0); false if busy or not connected.
 bool sendCiv(const uint8_t* body, size_t length);
 // Sends a list of read-only CI-V queries about 300 ms apart; replies show as "GPA-100 BLE RX:".

@@ -33,6 +33,7 @@ uint32_t volatile pttRequestUs = 0;   // when currentPtt last changed
 uint8_t rawBody[16];
 size_t volatile rawLen = 0;
 bool volatile probing = false;
+bool volatile civDebug = false;       // log every received CI-V frame (off by default; not saved)
 
 // Read-only CI-V queries (IC-705 style) for finding out what the amp answers. Each entry is
 // length-prefixed. Setters and anything that could change radio state are deliberately absent.
@@ -93,9 +94,11 @@ void processRequests() {
     rxLen = 0;
     portEXIT_CRITICAL(&rxMux);
     if (n) {
-        Serial.print("GPA-100 BLE RX:");
-        for (size_t i = 0; i < n; i++) Serial.printf(" %02X", buf[i]);
-        Serial.println();
+        if (civDebug) {
+            Serial.print("GPA-100 BLE RX:");
+            for (size_t i = 0; i < n; i++) Serial.printf(" %02X", buf[i]);
+            Serial.println();
+        }
         gpa100::handleData(buf, n, currentHz, reply, nullptr, sentPtt);
     }
 }
@@ -260,6 +263,8 @@ bool startProbe() {
 }
 
 void setPttBlock(bool block) { vhfBlock = block; }
+void setCivDebug(bool on) { civDebug = on; }
+bool civDebugEnabled() { return civDebug; }
 bool pttBlock() { return vhfBlock; }
 
 void resetPttStats() {
@@ -283,8 +288,8 @@ void printStats(Print& out) {
                    static_cast<unsigned>(s.count ? (s.sumUs / s.count % 1000) / 100 : 0), s.maxUs / 1000,
                    (s.maxUs % 1000) / 100);
     }
-    out.printf("GPA-100 PTT vhfblock=%s withheld=%u (at or above %llu Hz)\n", vhfBlock ? "on" : "off", pttBlocked,
-               static_cast<unsigned long long>(GPA100_PTT_MAX_HZ));
+    out.printf("GPA-100 PTT vhfblock=%s civdebug=%s withheld=%u (at or above %llu Hz)\n", vhfBlock ? "on" : "off",
+               civDebug ? "on" : "off", pttBlocked, static_cast<unsigned long long>(GPA100_PTT_MAX_HZ));
     out.printf("GPA-100 BLE rx=%u replies=%u writeFailures=%u canWriteNR=%u lastRx:", notifications, repliesSent,
                writeFailures, uart ? uart->canWriteNoResponse() : 0);
     for (uint8_t i = 0; i < lastRx[0]; i++) out.printf(" %02X", lastRx[1 + i]);

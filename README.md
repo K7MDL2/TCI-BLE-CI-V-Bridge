@@ -50,7 +50,8 @@ CI-V polls as if it were an IC-705 (address `0xA4`, controller `0xE0`):
 - A frequency frame is also sent whenever the TCI frequency changes.
 - When TCI reports transmit or tune on transceiver 0, a CI-V PTT frame (`1C 00 01`, or
   `1C 00 00` on release) is sent, so the amplifier needs no PTT cable. Every frame the
-  amplifier sends is logged as `GPA-100 BLE RX:` to help find other usable commands.
+  amplifier sends can be logged as `GPA-100 BLE RX:` with `amp debug on` (off by default) to
+  help find other usable commands.
 - CI-V PTT is withheld at or above `GPA100_PTT_MAX_HZ` (default 50 MHz) while `amp vhfblock on`
   (the default; `amp vhfblock off` always sends it; the setting is saved in flash).
   Use this when the GPA-100 is only the HF amplifier and a transverter band has its own
@@ -215,6 +216,7 @@ antenna settings page edits the frequency ranges and switch outputs. The control
 | `tci [HOST PORT]` | Show or set the TCI server (saved to flash) |
 | `amp` | GPA-100 link status, PTT delay statistics and poll counters |
 | `amp ptt reset` | Clear the PTT delay statistics |
+| `amp debug on\|off` | Log every received CI-V frame as `GPA-100 BLE RX:` (default off, not saved) |
 | `amp probe` | Send about 60 read-only CI-V queries (0.3 s apart) and log any reply, to find what the amp answers |
 | `amp civ HEX` | Send one CI-V frame from the hex command bytes, e.g. `amp civ 1C0100` sends `FE FE E0 A4 1C 00 FD`; unvetted, can change amp state |
 | `amp vhfblock on\|off` | Withhold (on, default) or always send CI-V PTT at or above 50 MHz; saved in flash |

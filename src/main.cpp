@@ -438,7 +438,7 @@ static void handleLine(char* line, Print& out) {
         showAntennaStatus(out);
         return;
     } else if (!strcmp(command, "help") && !arg) {
-        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | vhfblock on|off | ptt reset | probe | civ HEX | scan] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
+        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | vhfblock on|off | ptt reset | probe | civ HEX | debug on|off | scan] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
         return;
             } else if (!strcmp(command, "dim") && !arg2) {
                 if (arg) {
@@ -536,10 +536,12 @@ static void handleLine(char* line, Print& out) {
             const bool block = !strcmp(arg2, "on");
             gpa100ble::setPttBlock(block);
             if (!saveAmpPttBlock(block)) out.println("WARNING could not save to flash");
+        } else if (arg && !strcmp(arg, "debug") && arg2 && (!strcmp(arg2, "on") || !strcmp(arg2, "off"))) {
+            gpa100ble::setCivDebug(!strcmp(arg2, "on"));
         } else if (arg && !strcmp(arg, "ptt") && arg2 && !strcmp(arg2, "reset")) {
             gpa100ble::resetPttStats();
         } else if (arg) {
-            out.println("ERROR usage: amp [freq HZ | vhfblock on|off | ptt reset | probe | civ HEX | scan]");
+            out.println("ERROR usage: amp [freq HZ | vhfblock on|off | ptt reset | probe | civ HEX | debug on|off | scan]");
             return;
         }
         out.printf("GPA-100 BLE connected=%u ready=%u frequency=%llu Hz\n", gpa100ble::connected(),
@@ -941,6 +943,8 @@ const G=[
  ['Send frequency','amp freq {}','Test frequency in Hz',['Hz']],
  ['Scan BLE','amp scan','Scan 8 s for BLE devices (page waits)'],
  ['Probe','amp probe','Send read-only CI-V queries; replies appear in the serial log'],
+ ['CI-V debug on','amp debug on','Log every received CI-V frame to the serial log (not saved)'],
+ ['CI-V debug off','amp debug off','DEFAULT. Do not log received CI-V frames'],
  ['Send CI-V','amp civ {}','Hex command bytes, e.g. 1C0100. Can change amp state',['hex'],true]]],
 ['Tuner',[
  ['Status','tuner','Tune feature and tuner link state'],
@@ -968,7 +972,8 @@ const G=[
 const groups=document.getElementById('groups'),out=document.getElementById('out');
 // Rows whose option is active when the /status text matches.
 const ACT={'amp vhfblock on':/vhfblock=on/,'amp vhfblock off':/vhfblock=off/,
- 'tuner enable':/Tune feature enabled/,'tuner disable':/Tune feature disabled/};
+ 'tuner enable':/Tune feature enabled/,'tuner disable':/Tune feature disabled/,
+ 'amp debug on':/civdebug=on/,'amp debug off':/civdebug=off/};
 const rows=[];
 async function refresh(){
  let t;try{t=await(await fetch('/status')).text()}catch(e){return}
