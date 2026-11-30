@@ -6,6 +6,28 @@
 #include "config.local.h"
 #endif
 
+// M5Stack AtomS3 build: LCD instead of LEDs, and no GPIO-driven tuner or antenna switch yet
+// (the Grove pins G1/G2 stay free for I2C modules).
+#ifdef BOARD_ATOMS3
+#undef TUNER_HW_ENABLED
+#define TUNER_HW_ENABLED 0
+#undef ANTENNA_SWITCH_ENABLED
+#define ANTENNA_SWITCH_ENABLED 0
+#undef LEDS_ENABLED
+#define LEDS_ENABLED 0
+#undef DISPLAY_ENABLED
+#define DISPLAY_ENABLED 1
+#endif
+
+// Eight status LEDs on the prototype board (GPIOs listed in main.cpp).
+#ifndef LEDS_ENABLED
+#define LEDS_ENABLED 1
+#endif
+// Color LCD status screen (AtomS3).
+#ifndef DISPLAY_ENABLED
+#define DISPLAY_ENABLED 0
+#endif
+
 #ifndef SIM_WIFI_SSID
 #define SIM_WIFI_SSID ""
 #endif

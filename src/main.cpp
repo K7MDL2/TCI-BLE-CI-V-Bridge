@@ -16,11 +16,18 @@
 #include "gpa100_ble.h"
 #include "antenna_switch.h"
 #include "tciclient.h"
+#if DISPLAY_ENABLED
+#include "status_display.h"
+#endif
 
 // Prototype LED assignments from IC-905 decoder LED_Control.h (PROTOTYPE).
 static constexpr uint8_t LED_PINS[] = {35, 37, 39, 41, 2, 42, 40, 47};
 static constexpr size_t LED_COUNT = sizeof(LED_PINS) / sizeof(LED_PINS[0]);
+#if DISPLAY_ENABLED
+static uint8_t ledDuty = 128; // LCD backlight level (the 'dim' command)
+#else
 static uint8_t ledDuty = 19; // 8-bit PWM duty; default approximates 600/8192 from the prototype.
+#endif
 static Simulator sim;
 static TCIClient tci("", 0);
 static bool tciConfigured = false;
@@ -601,6 +608,7 @@ static void handleLine(char* line, Print& out) {
     } else if (!arg && !strcmp(command, "reset")) {
         accepted = sim.resetFault();
     } else if (!arg && !strcmp(command, "ledtest")) {
+#if LEDS_ENABLED
         // Lights one LED at a time to map GPIOs to physical positions.
         for (size_t i = 0; i < LED_COUNT; ++i) {
             for (size_t j = 0; j < LED_COUNT; ++j) ledcWrite(j, j == i ? ledDuty : 0);
@@ -609,6 +617,9 @@ static void handleLine(char* line, Print& out) {
         }
         updateLeds();
         out.println("OK ledtest done");
+#else
+        out.println("ERROR no status LEDs in this build");
+#endif
         return;
     }
     out.println(accepted ? "OK simulated" : "ERROR invalid command or state");
@@ -634,6 +645,35 @@ static void readLines(Stream& input, Print& output, LineBuffer& line) {
 }
 
 static void updateLeds() {
+#if DISPLAY_ENABLED
+    statusdisplay::Info info{};
+    info.wifiUp = WiFi.status() == WL_CONNECTED;
+    info.tciUp = tci.isConnected();
+    info.tx = trxKeyed;
+    info.tune = tuneKeyed;
+    info.fault = sim.fault();
+    info.rssi = info.wifiUp ? WiFi.RSSI() : 0;
+    static String ipText;
+    ipText = info.wifiUp ? WiFi.localIP().toString() : String();
+    info.ip = ipText.c_str();
+    info.brightness = ledDuty;
+#if GPA100_BLE_ENABLED
+    info.bleEnabled = true;
+    info.bleUp = gpa100ble::connected();
+    info.freqHz = gpa100ble::frequency();
+    info.ampPttBlocked = gpa100ble::pttBlockedAtFrequency();
+    gpa100ble::PttDelays delays{};
+    gpa100ble::pttDelays(delays);
+    info.keyDownMaxUs = delays.keyDownMaxUs;
+    info.keyUpMaxUs = delays.keyUpMaxUs;
+    info.keyDownCount = delays.keyDownCount;
+    info.keyUpCount = delays.keyUpCount;
+#else
+    info.freqHz = antennaFrequencyHz;
+#endif
+    statusdisplay::update(info);
+#endif
+#if LEDS_ENABLED
     // With the tuner hardware enabled the 10G LED mirrors the tuner's 1.5 SWR LED line.
 #if TUNER_HW_ENABLED
     const bool tunerSwrLed = tuneEnabled ? tunerLedOn(TUNER_PIN_SWR_LED) : sim.rfPresent();
@@ -662,6 +702,7 @@ static void updateLeds() {
         const uint8_t dimmer = ledDuty ? (ledDuty / 3 ? ledDuty / 3 : 1) : 0;
         ledcWrite(i, leds[i] ? (i == 6 ? dimmer : ledDuty) : 0);
     }
+#endif
 }
 
 #if WEB_ENABLED
@@ -964,9 +1005,9 @@ const G=[
  ['Done fail','done fail','Finish the tune with a failure'],
  ['Reset fault','reset','Clear a simulator fault']]],
 ['LEDs',[
- ['Show dim','dim','Current LED brightness'],
- ['Set dim','dim {}','Brightness 0-255, saved (default 19)',['0-255']],
- ['LED test','ledtest','Light each LED in turn (about 12 s)']]],
+ ['Show dim','dim','Current LED / LCD backlight brightness'],
+ ['Set dim','dim {}','Brightness 0-255, saved (default 19 LEDs, 128 AtomS3 LCD)',['0-255']],
+ ['LED test','ledtest','Light each LED in turn (about 12 s, prototype only)']]],
 ['Password',[
  ['Change','passwd {} {}','4 to 32 characters, no spaces, saved',['old','new'],false,true]]]];
 const groups=document.getElementById('groups'),out=document.getElementById('out');
@@ -983,7 +1024,7 @@ async function refresh(){
   f.title=on?'Active':'';
  }
  const m=/LED dim level (\d+)/.exec(t);
- if(m)for(const [f,tpl] of rows)if(tpl==='dim {}')f.lastChild.textContent='Brightness 0-255, saved (default 19, now '+m[1]+')';
+ if(m)for(const [f,tpl] of rows)if(tpl==='dim {}')f.lastChild.textContent='Brightness 0-255, saved (default 19 LEDs, 128 AtomS3 LCD, now '+m[1]+')';
 }
 for(const [title,items] of G){
  const fs=document.createElement('fieldset'),lg=document.createElement('legend');
@@ -1071,10 +1112,15 @@ static void webBegin() {
 
 void setup() {
     Serial.begin(115200);
+#if DISPLAY_ENABLED
+    statusdisplay::begin();
+#endif
+#if LEDS_ENABLED
     for (size_t i = 0; i < LED_COUNT; ++i) {
         ledcSetup(i, 4000, 8);
         ledcAttachPin(LED_PINS[i], i);
     }
+#endif
     loadDim();
     loadPassword();
     loadTuneEnabled();

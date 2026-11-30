@@ -164,6 +164,10 @@ Use PlatformIO: `pio run`, then `pio run -e prototype -t upload`. The prototype 
 a USB-UART console (115200 baud, newline-terminated commands) and a native USB port
 used for flashing. Flashing replaces the board's existing firmware.
 
+For the M5Stack AtomS3 build use `pio run -e atoms3 -t upload` (upload port is set in
+`platformio.ini`; change `upload_port`/`monitor_port` to match your COM port). See
+[AtomS3 display](#atoms3-display).
+
 ## Password
 
 The web page (user `admin`) and the TCP console are protected by one password. The
@@ -257,6 +261,36 @@ default to `-1`, releasing GPIOs 10-14 for antenna outputs and GPIO17 for other
 uses. Any reserved-pin macro can be
 set to `-1` when that peripheral is unused. Antenna-switch GPIOs must not overlap
 the LED/tuner pins or other active reserved inputs.
+
+## AtomS3 display
+
+The `atoms3` environment targets the M5Stack AtomS3 (ESP32-S3, 128x128 color LCD, native
+USB). The LCD replaces the status LEDs; the antenna-switch, tuner hardware and LED code
+are compiled out. Wi-Fi, TCI, BLE, web and console work as on the prototype. The Grove
+pins (G1/G2) are unused and reserved for I2C. The `dim` command sets the LCD backlight
+(default 128). Press the screen (button) to change pages. Set the TCI target with
+`tci HOST PORT`. The amp accepts only one BLE connection, so power down any other
+bridge first.
+
+Main page: TCI and AMP status chips (green = up, yellow = connecting, red = no Wi-Fi,
+grey = BLE disabled), the frequency (MHz, or GHz from 1 GHz up), the ham band name,
+"AMP PTT BLOCKED" when the VHF block is withholding CI-V PTT, and an RX / TX / TUNE /
+FAULT bar. Details page: IP, RSSI, TCI and AMP state, and the worst key-down (Dn) and
+key-up (Up) PTT delay with counts.
+
+<img src="docs/atoms3-main-2m.jpg" width="220" alt="AtomS3 main page, 2 m">
+<img src="docs/atoms3-main-23cm.jpg" width="220" alt="AtomS3 main page, 23 cm">
+<img src="docs/atoms3-details.jpg" width="220" alt="AtomS3 details page">
+
+## Web pages
+
+The built-in web server (trusted LAN only, password protected) has a status page with a
+command box, a controls page with a button for every console command (defaults marked,
+active options highlighted light blue), and the antenna switch settings.
+
+<img src="docs/web-status.png" width="260" alt="Status page">
+<img src="docs/web-controls.png" width="200" alt="Controls page">
+<img src="docs/web-antenna.png" width="260" alt="Antenna switch settings">
 
 ## Prototype LEDs
 

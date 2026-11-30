@@ -16,6 +16,14 @@ void setPtt(bool tx);
 // Withholds CI-V PTT at or above GPA100_PTT_MAX_HZ when on (the default); main.cpp persists it.
 void setPttBlock(bool block);
 bool pttBlock();
+// True when CI-V PTT would currently be withheld because the TX frequency is at or above the limit.
+bool pttBlockedAtFrequency();
+bool pttWithheldNow();
+struct PttDelays {
+    uint32_t keyDownMaxUs, keyUpMaxUs, keyDownCount, keyUpCount;
+};
+// Worst-case TCI-to-BLE-ack delays seen since boot or the last resetPttStats().
+void pttDelays(PttDelays& d);
 // Logs every received CI-V frame as "GPA-100 BLE RX:" when on. Off by default and not saved.
 void setCivDebug(bool on);
 bool civDebugEnabled();

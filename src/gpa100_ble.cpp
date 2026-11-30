@@ -263,6 +263,15 @@ bool startProbe() {
 }
 
 void setPttBlock(bool block) { vhfBlock = block; }
+bool pttWithheldNow() { return currentPtt && pttBlockedByBand(); }
+bool pttBlockedAtFrequency() { return pttBlockedByBand(); }
+
+void pttDelays(PttDelays& d) {
+    d.keyDownMaxUs = keyDown.maxUs;
+    d.keyUpMaxUs = keyUp.maxUs;
+    d.keyDownCount = keyDown.count;
+    d.keyUpCount = keyUp.count;
+}
 void setCivDebug(bool on) { civDebug = on; }
 bool civDebugEnabled() { return civDebug; }
 bool pttBlock() { return vhfBlock; }
