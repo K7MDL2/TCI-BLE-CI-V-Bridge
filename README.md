@@ -53,10 +53,12 @@ CI-V polls as if it were an IC-705 (address `0xA4`, controller `0xE0`):
   `1C 00 00` on release) is sent, so the amplifier needs no PTT cable. Every frame the
   amplifier sends can be logged as `GPA-100 BLE RX:` with `amp debug on` (off by default) to
   help find other usable commands.
-- CI-V PTT is withheld at or above `GPA100_PTT_MAX_HZ` (default 50 MHz) while `amp vhfblock on`
-  (the default; `amp vhfblock off` always sends it; the setting is saved in flash).
-  Use this when the GPA-100 is only the HF amplifier and a transverter band has its own
-  PTT wiring.
+- `amp pttmode off|on|vhf|hf` chooses which frequencies send CI-V PTT to the amp over
+  Bluetooth: never, always, only at or above `GPA100_PTT_MAX_HZ` (default 50 MHz), or only
+  below it. It applies to the BLE CI-V PTT command only; the antenna-switch GPIO PTT output
+  always follows TCI regardless of this setting. Default `hf`; saved in
+  flash (an old `vhfblock` setting maps to `hf` or `on`). Use `hf` when the GPA-100 is only
+  the HF amplifier and a transverter band has its own PTT wiring.
 - `amp` prints the delay from the TCI PTT message to the BLE write being acknowledged
   (last, average and worst case, key-down and key-up). Run `amp ptt reset`, operate for
   a while, then run `amp` to find the worst case and set the SDR's PTT lead and hang
@@ -224,7 +226,7 @@ antenna settings page edits the frequency ranges and switch outputs. The control
 | `amp debug on\|off` | Log every received CI-V frame as `GPA-100 BLE RX:` (default off, not saved) |
 | `amp probe` | Send about 60 read-only CI-V queries (0.3 s apart) and log any reply, to find what the amp answers |
 | `amp civ HEX` | Send one CI-V frame from the hex command bytes, e.g. `amp civ 1C0100` sends `FE FE E0 A4 1C 00 FD`; unvetted, can change amp state |
-| `amp vhfblock on\|off` | Withhold (on, default) or always send CI-V PTT at or above 50 MHz; saved in flash |
+| `amp pttmode off\|on\|vhf\|hf` | Bluetooth CI-V PTT to the amp only (not the GPIO PTT output): never, always, VHF only (at or above 50 MHz) or HF only (default); saved in flash |
 | `amp freq HZ` | Send a test frequency to the amplifier |
 | `amp scan` | Scan 8 s for BLE devices |
 | `dim [0-255]` | LED brightness (saved to flash) |
@@ -275,7 +277,8 @@ bridge first.
 
 Main page: TCI and AMP status chips (green = up, yellow = connecting, red = no Wi-Fi,
 grey = BLE disabled), the frequency (MHz, or GHz from 1 GHz up), the ham band name,
-"AMP PTT BLOCKED" when the VHF block is withholding CI-V PTT, and an RX / TX / TUNE /
+the amp PTT mode ("AMP PTT: HF ONLY" etc., orange when PTT is withheld at the current
+frequency, green otherwise), and an RX / TX / TUNE /
 FAULT bar. Details page: IP, RSSI, TCI and AMP state, and the worst key-down (Dn) and
 key-up (Up) PTT delay with counts.
 

@@ -96,11 +96,16 @@ void drawMain(const Info& info) {
     chip(2, 60, "TCI", !info.wifiUp ? TFT_RED : info.tciUp ? TFT_DARKGREEN : TFT_YELLOW);
     chip(66, 60, "AMP", !info.bleEnabled ? TFT_DARKGREY : info.bleUp ? TFT_DARKGREEN : TFT_YELLOW);
     drawFrequency(info.freqHz);
-    if (info.ampPttBlocked) {
+    if (info.ampPttMode) {
+        static const struct { const char* key; const char* text; } kModes[] = {
+            {"off", "AMP PTT: OFF"}, {"on", "AMP PTT: ON"}, {"vhf", "AMP PTT: VHF ONLY"}, {"hf", "AMP PTT: HF ONLY"}};
+        const char* text = kModes[3].text;
+        for (const auto& m : kModes)
+            if (!strcmp(m.key, info.ampPttMode)) text = m.text;
         canvas.setFont(&fonts::Font2);
-        canvas.setTextColor(TFT_ORANGE, kBg);
+        canvas.setTextColor(info.ampPttBlocked ? TFT_ORANGE : TFT_GREEN, kBg);
         canvas.setTextDatum(middle_center);
-        canvas.drawString("AMP PTT BLOCKED", kSize / 2, 80);
+        canvas.drawString(text, kSize / 2, 80);
     }
     drawTxBar(info);
 }

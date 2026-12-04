@@ -25,7 +25,7 @@ uint64_t volatile currentHz = 0;
 bool volatile pendingFrequency = false;
 bool volatile currentPtt = false;     // requested by TCI
 bool sentPtt = false;                 // last state written to the amp (BLE task only)
-bool volatile vhfBlock = true;        // withhold CI-V PTT at or above GPA100_PTT_MAX_HZ
+uint8_t volatile pttMode = PttMode::HfOnly;  // which frequencies get CI-V PTT
 uint32_t volatile pttRequestUs = 0;   // when currentPtt last changed
 
 // Console-requested CI-V bodies (command + data, no framing). A single slot written by the main
@@ -104,7 +104,12 @@ void processRequests() {
 }
 
 bool pttBlockedByBand() {
-    return vhfBlock && GPA100_PTT_MAX_HZ && currentHz >= GPA100_PTT_MAX_HZ;
+    switch (pttMode) {
+        case PttMode::Off: return true;
+        case PttMode::On: return false;
+        case PttMode::VhfOnly: return GPA100_PTT_MAX_HZ && currentHz < GPA100_PTT_MAX_HZ;
+        default: return GPA100_PTT_MAX_HZ && currentHz >= GPA100_PTT_MAX_HZ;
+    }
 }
 
 // Writes the amp's PTT state when it differs from what TCI wants, and records the delay from the
@@ -117,8 +122,9 @@ void syncPtt() {
     if (currentPtt && blocked && !blockedLogged) {
         blockedLogged = true;
         ++pttBlocked;
-        Serial.printf("GPA-100 BLE ptt withheld: %llu Hz is at or above %llu Hz\n",
-                      static_cast<unsigned long long>(currentHz), static_cast<unsigned long long>(GPA100_PTT_MAX_HZ));
+        Serial.printf("GPA-100 BLE ptt withheld at %llu Hz (mode %s, limit %llu Hz)\n",
+                      static_cast<unsigned long long>(currentHz), pttModeName(pttMode),
+                      static_cast<unsigned long long>(GPA100_PTT_MAX_HZ));
     }
     if (want == sentPtt) return;
     const uint32_t requestUs = pttRequestUs;
@@ -262,7 +268,16 @@ bool startProbe() {
     return true;
 }
 
-void setPttBlock(bool block) { vhfBlock = block; }
+void setPttMode(uint8_t mode) { pttMode = mode <= PttMode::HfOnly ? mode : PttMode::HfOnly; }
+uint8_t getPttMode() { return pttMode; }
+const char* pttModeName(uint8_t mode) {
+    switch (mode) {
+        case PttMode::Off: return "off";
+        case PttMode::On: return "on";
+        case PttMode::VhfOnly: return "vhf";
+        default: return "hf";
+    }
+}
 bool pttWithheldNow() { return currentPtt && pttBlockedByBand(); }
 bool pttBlockedAtFrequency() { return pttBlockedByBand(); }
 
@@ -274,7 +289,6 @@ void pttDelays(PttDelays& d) {
 }
 void setCivDebug(bool on) { civDebug = on; }
 bool civDebugEnabled() { return civDebug; }
-bool pttBlock() { return vhfBlock; }
 
 void resetPttStats() {
     keyDown = PttStats();
@@ -297,7 +311,7 @@ void printStats(Print& out) {
                    static_cast<unsigned>(s.count ? (s.sumUs / s.count % 1000) / 100 : 0), s.maxUs / 1000,
                    (s.maxUs % 1000) / 100);
     }
-    out.printf("GPA-100 PTT vhfblock=%s civdebug=%s withheld=%u (at or above %llu Hz)\n", vhfBlock ? "on" : "off",
+    out.printf("GPA-100 PTT pttmode=%s civdebug=%s withheld=%u (VHF = at or above %llu Hz)\n", pttModeName(pttMode),
                civDebug ? "on" : "off", pttBlocked, static_cast<unsigned long long>(GPA100_PTT_MAX_HZ));
     out.printf("GPA-100 BLE rx=%u replies=%u writeFailures=%u canWriteNR=%u lastRx:", notifications, repliesSent,
                writeFailures, uart ? uart->canWriteNoResponse() : 0);

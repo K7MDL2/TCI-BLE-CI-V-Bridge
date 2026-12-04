@@ -307,13 +307,15 @@ static bool saveTuneEnabled(bool enabled) {
 #if GPA100_BLE_ENABLED
 static void loadAmpPttBlock() {
     prefs.begin("rt11", true);
-    gpa100ble::setPttBlock(prefs.getBool("ampblk", true));
+    // Falls back to the old on/off "ampblk" flag: block on = HF only, block off = always.
+    const uint8_t legacy = prefs.getBool("ampblk", true) ? gpa100ble::PttMode::HfOnly : gpa100ble::PttMode::On;
+    gpa100ble::setPttMode(prefs.getUChar("amppm", legacy));
     prefs.end();
 }
 
-static bool saveAmpPttBlock(bool block) {
+static bool saveAmpPttMode(uint8_t mode) {
     prefs.begin("rt11", false);
-    const bool ok = prefs.putBool("ampblk", block) == 1;
+    const bool ok = prefs.putUChar("amppm", mode) == 1;
     prefs.end();
     return ok;
 }
@@ -445,7 +447,7 @@ static void handleLine(char* line, Print& out) {
         showAntennaStatus(out);
         return;
     } else if (!strcmp(command, "help") && !arg) {
-        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | vhfblock on|off | ptt reset | probe | civ HEX | debug on|off | scan] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
+        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | pttmode off|on|vhf|hf | ptt reset | probe | civ HEX | debug on|off | scan] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
         return;
             } else if (!strcmp(command, "dim") && !arg2) {
                 if (arg) {
@@ -536,19 +538,23 @@ static void handleLine(char* line, Print& out) {
                 return;
             }
             gpa100ble::setFrequency(hz);
-        } else if (arg && !strcmp(arg, "vhfblock") && !arg2) {
-            out.println("ERROR usage: amp vhfblock on|off");
+        } else if (arg && !strcmp(arg, "pttmode") &&
+                   !(arg2 && (!strcmp(arg2, "off") || !strcmp(arg2, "on") || !strcmp(arg2, "vhf") || !strcmp(arg2, "hf")))) {
+            out.println("ERROR usage: amp pttmode off|on|vhf|hf");
             return;
-        } else if (arg && !strcmp(arg, "vhfblock") && arg2 && (!strcmp(arg2, "on") || !strcmp(arg2, "off"))) {
-            const bool block = !strcmp(arg2, "on");
-            gpa100ble::setPttBlock(block);
-            if (!saveAmpPttBlock(block)) out.println("WARNING could not save to flash");
+        } else if (arg && !strcmp(arg, "pttmode")) {
+            const uint8_t mode = !strcmp(arg2, "off")  ? gpa100ble::PttMode::Off
+                                 : !strcmp(arg2, "on") ? gpa100ble::PttMode::On
+                                 : !strcmp(arg2, "vhf") ? gpa100ble::PttMode::VhfOnly
+                                                        : gpa100ble::PttMode::HfOnly;
+            gpa100ble::setPttMode(mode);
+            if (!saveAmpPttMode(mode)) out.println("WARNING could not save to flash");
         } else if (arg && !strcmp(arg, "debug") && arg2 && (!strcmp(arg2, "on") || !strcmp(arg2, "off"))) {
             gpa100ble::setCivDebug(!strcmp(arg2, "on"));
         } else if (arg && !strcmp(arg, "ptt") && arg2 && !strcmp(arg2, "reset")) {
             gpa100ble::resetPttStats();
         } else if (arg) {
-            out.println("ERROR usage: amp [freq HZ | vhfblock on|off | ptt reset | probe | civ HEX | debug on|off | scan]");
+            out.println("ERROR usage: amp [freq HZ | pttmode off|on|vhf|hf | ptt reset | probe | civ HEX | debug on|off | scan]");
             return;
         }
         out.printf("GPA-100 BLE connected=%u ready=%u frequency=%llu Hz\n", gpa100ble::connected(),
@@ -662,6 +668,7 @@ static void updateLeds() {
     info.bleUp = gpa100ble::connected();
     info.freqHz = gpa100ble::frequency();
     info.ampPttBlocked = gpa100ble::pttBlockedAtFrequency();
+    info.ampPttMode = gpa100ble::pttModeName(gpa100ble::getPttMode());
     gpa100ble::PttDelays delays{};
     gpa100ble::pttDelays(delays);
     info.keyDownMaxUs = delays.keyDownMaxUs;
@@ -979,8 +986,10 @@ const G=[
 ['GPA-100 amplifier',[
  ['Status','amp','Link status, PTT delay statistics and poll counters'],
  ['Reset delay stats','amp ptt reset','Clear the PTT delay statistics'],
- ['VHF block on','amp vhfblock on','DEFAULT. Withhold CI-V PTT at or above 50 MHz (saved)'],
- ['VHF block off','amp vhfblock off','Always send CI-V PTT (saved)'],
+ ['PTT off','amp pttmode off','Never send CI-V PTT to the amp over BLE; GPIO PTT is not affected (saved)'],
+ ['PTT on','amp pttmode on','Send BLE CI-V PTT on every frequency (saved)'],
+ ['PTT VHF only','amp pttmode vhf','Send BLE CI-V PTT only at or above 50 MHz; GPIO PTT is not affected (saved)'],
+ ['PTT HF only','amp pttmode hf','DEFAULT. Send BLE CI-V PTT only below 50 MHz; GPIO PTT is not affected (saved)'],
  ['Send frequency','amp freq {}','Test frequency in Hz',['Hz']],
  ['Scan BLE','amp scan','Scan 8 s for BLE devices (page waits)'],
  ['Probe','amp probe','Send read-only CI-V queries; replies appear in the serial log'],
@@ -1012,7 +1021,7 @@ const G=[
  ['Change','passwd {} {}','4 to 32 characters, no spaces, saved',['old','new'],false,true]]]];
 const groups=document.getElementById('groups'),out=document.getElementById('out');
 // Rows whose option is active when the /status text matches.
-const ACT={'amp vhfblock on':/vhfblock=on/,'amp vhfblock off':/vhfblock=off/,
+const ACT={'amp pttmode off':/pttmode=off/,'amp pttmode on':/pttmode=on/,'amp pttmode vhf':/pttmode=vhf/,'amp pttmode hf':/pttmode=hf/,
  'tuner enable':/Tune feature enabled/,'tuner disable':/Tune feature disabled/,
  'amp debug on':/civdebug=on/,'amp debug off':/civdebug=off/};
 const rows=[];

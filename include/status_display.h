@@ -15,6 +15,7 @@ struct Info {
     bool tune;          // TCI tune
     bool fault;
     bool ampPttBlocked; // CI-V PTT to the amp is withheld at the current frequency
+    const char* ampPttMode; // "off", "on", "vhf" or "hf"; null when BLE is disabled
     uint64_t freqHz;
     int rssi;
     const char* ip;

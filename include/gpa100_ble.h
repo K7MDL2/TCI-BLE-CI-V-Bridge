@@ -13,9 +13,13 @@ void begin(const char* address);
 void setFrequency(uint64_t hz);
 // Keys or unkeys the amplifier (CI-V 1C 00); sent when connected, withheld at or above GPA100_PTT_MAX_HZ.
 void setPtt(bool tx);
-// Withholds CI-V PTT at or above GPA100_PTT_MAX_HZ when on (the default); main.cpp persists it.
-void setPttBlock(bool block);
-bool pttBlock();
+// Which frequencies get CI-V PTT. VHF means at or above GPA100_PTT_MAX_HZ. Default HfOnly; main.cpp persists it.
+namespace PttMode {
+enum : uint8_t { Off = 0, On = 1, VhfOnly = 2, HfOnly = 3 };
+}
+void setPttMode(uint8_t mode);
+uint8_t getPttMode();
+const char* pttModeName(uint8_t mode);  // "off", "on", "vhf" or "hf"
 // True when CI-V PTT would currently be withheld because the TX frequency is at or above the limit.
 bool pttBlockedAtFrequency();
 bool pttWithheldNow();
