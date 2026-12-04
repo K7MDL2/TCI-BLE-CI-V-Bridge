@@ -361,6 +361,7 @@ components, their licenses and where they come from:
 | TCI client (`lib/tci`) | TCI protocol client, adapted for ESP32 by VK6NX. The TCI protocol is by Expert Electronics. | GPL-3.0-or-later (adaptation); TCI specification MIT, Copyright (c) 2021 Expert Electronics | https://github.com/ExpertSDR3/TCI (adaptation notices in `lib/tci`, text in `lib/tci/licenses/GPL-3.0.txt`) |
 | arduinoWebSockets 2.7.3 (Markus Sattler) | WebSocket transport for TCI | LGPL-2.1 | https://github.com/Links2004/arduinoWebSockets |
 | NimBLE-Arduino 1.4.3 (h2zero) | BLE client for the GPA-100; bundles the Apache Mynewt NimBLE stack | Apache-2.0 | https://github.com/h2zero/NimBLE-Arduino and https://github.com/apache/mynewt-nimble |
+| M5Unified 0.2.11 and M5GFX 0.3.0 (M5Stack) | AtomS3 LCD and button (AtomS3 build only; downloaded by PlatformIO) | MIT | https://github.com/m5stack/M5Unified and https://github.com/m5stack/M5GFX |
 | arduino-esp32 core (Espressif) | Arduino framework, including the WiFi, WebServer and Preferences libraries used here | LGPL-2.1 | https://github.com/espressif/arduino-esp32 |
 | ESP-IDF (Espressif) | Underlying SDK and drivers, pulled in by the core | Apache-2.0 | https://github.com/espressif/esp-idf |
 | PlatformIO `espressif32` platform 6.12.0 | Build platform and toolchain packaging (not part of the firmware) | Apache-2.0 | https://github.com/platformio/platform-espressif32 |
@@ -373,9 +374,12 @@ documentation were read for design notes only; no code from them is included. LD
 Xiegu, Icom, Expert Electronics, deskHPSDR, Thetis and SDROxide are trademarks or
 names of their respective owners and are used only to identify compatibility.
 
-The libraries are downloaded by PlatformIO at build time and are not stored in this
-repository. If you distribute firmware binaries, preserve these notices, include the
-license texts, and provide the corresponding source (and, for the LGPL components, the
-means to relink: this repository's source and `platformio.ini` meet that). Check each
-project's own `LICENSE` file for the authoritative terms.
+The arduinoWebSockets and NimBLE-Arduino libraries are vendored in `lib/` with their
+license files. M5Unified 0.2.11 and M5GFX 0.3.0 (M5Stack, MIT; the AtomS3 build only)
+are not stored here; PlatformIO downloads them at build time per `platformio.ini`,
+as it does the arduino-esp32 core and ESP-IDF. If you distribute firmware binaries,
+preserve these notices, include the license texts, and provide the corresponding source
+(and, for the LGPL components, the means to relink: this repository's source and
+`platformio.ini` meet that). Check each project's own `LICENSE` file for the
+authoritative terms.
 
