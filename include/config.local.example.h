@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#define SIM_WIFI_SSID "your-ssid"
-#define SIM_WIFI_PASSWORD "your-password"
+// Leave blank: provision Wi-Fi at run time over USB serial with "wifi SSID PASSWORD" (saved in flash).
+#define SIM_WIFI_SSID ""
+#define SIM_WIFI_PASSWORD ""
 
 // Simulation-only, unauthenticated line protocol. Enable only on a trusted LAN.
 #define SIM_TCP_ENABLED 0

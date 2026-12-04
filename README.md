@@ -141,7 +141,7 @@ do not commit credentials) and set:
 
 | Define | Meaning |
 |---|---|
-| `SIM_WIFI_SSID` / `SIM_WIFI_PASSWORD` | Default Wi-Fi credentials; the `wifi SSID PASSWORD` console command (USB serial only, saved in flash) overrides them |
+| `SIM_WIFI_SSID` / `SIM_WIFI_PASSWORD` | Leave blank (the default). Provision Wi-Fi with `wifi SSID PASSWORD` on the USB serial port; it is stored only on the device. Compiled-in values are a fallback for development |
 | `SIM_TCP_ENABLED` | `1` for the line console on TCP port 7373 (password protected) |
 | `WEB_ENABLED` / `WEB_PORT` | `1` for the web page (default port 80, password protected) |
 | `GPA100_BLE_ENABLED` / `GPA100_BLE_ADDR` | GPA-100 BLE link and its address |
