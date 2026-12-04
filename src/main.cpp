@@ -89,6 +89,33 @@ static bool saveTciTarget(const char* host, uint16_t port) {
     return ok;
 }
 
+// Wi-Fi credentials: saved in flash with the 'wifi' command (USB serial only); the compile-time
+// SIM_WIFI_SSID/SIM_WIFI_PASSWORD from config.local.h are used until something is saved.
+static String wifiSsid = SIM_WIFI_SSID;
+static String wifiPass = SIM_WIFI_PASSWORD;
+
+static void loadWifi() {
+    prefs.begin("rt11", true);
+    wifiSsid = prefs.getString("wssid", SIM_WIFI_SSID);
+    wifiPass = prefs.getString("wpass", SIM_WIFI_PASSWORD);
+    prefs.end();
+}
+
+static bool saveWifi(const char* ssid, const char* pass) {
+    prefs.begin("rt11", false);
+    const bool ok = prefs.putString("wssid", ssid) > 0 && (!*pass || prefs.putString("wpass", pass) > 0);
+    if (!*pass) prefs.putString("wpass", "");
+    prefs.end();
+    return ok;
+}
+
+static void clearWifi() {
+    prefs.begin("rt11", false);
+    prefs.remove("wssid");
+    prefs.remove("wpass");
+    prefs.end();
+}
+
 // Password for the web page (user "admin") and the TCP console. Stored in flash.
 static const char kDefaultPassword[] = "0000";
 static String password = kDefaultPassword;
@@ -447,7 +474,7 @@ static void handleLine(char* line, Print& out) {
         showAntennaStatus(out);
         return;
     } else if (!strcmp(command, "help") && !arg) {
-        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | pttmode off|on|vhf|hf | ptt reset | probe | civ HEX | debug on|off | scan] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
+        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | wifi [SSID PASSWORD | clear] (set on USB serial only) | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | pttmode off|on|vhf|hf | ptt reset | probe | civ HEX | debug on|off | scan] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
         return;
             } else if (!strcmp(command, "dim") && !arg2) {
                 if (arg) {
@@ -466,6 +493,34 @@ static void handleLine(char* line, Print& out) {
                     out.println("OK saved");
                 }
                 out.printf("LED dim level %u (0-255)\n", ledDuty);
+        return;
+    } else if (!strcmp(command, "wifi") && !extra) {
+        // Credentials are only accepted on the USB serial port so they never cross the network.
+        if (arg && &out != &Serial) {
+            out.println("ERROR wifi settings are only accepted on the USB serial port");
+            return;
+        }
+        if (arg && !strcmp(arg, "clear") && !arg2) {
+            clearWifi();
+            out.println("OK Wi-Fi settings cleared; restarting");
+            out.flush();
+            delay(300);
+            ESP.restart();
+        } else if (arg) {
+            if (strlen(arg) > 32 || (arg2 && strlen(arg2) > 63)) {
+                out.println("ERROR SSID up to 32 and password up to 63 characters, no spaces");
+                return;
+            }
+            if (!saveWifi(arg, arg2 ? arg2 : "")) {
+                out.println("ERROR could not save to flash");
+                return;
+            }
+            out.println("OK saved; restarting");
+            out.flush();
+            delay(300);
+            ESP.restart();
+        }
+        out.printf("Wi-Fi SSID %s\n", wifiSsid.length() ? wifiSsid.c_str() : "(not set): use 'wifi SSID PASSWORD' on USB serial");
         return;
     } else if (!strcmp(command, "tci") && !extra) {
         if (arg) {
@@ -1143,6 +1198,7 @@ void setup() {
     if (tuneEnabled) tunerBegin();
 #endif
     updateLeds();
+    loadWifi();
     loadTciTarget();
     Serial.println("\nTCI-BLE-CI-V-Bridge - tuner/PTT/RF control is simulated unless tune is enabled");
     Serial.println("Enter help for commands.");
@@ -1225,7 +1281,7 @@ void setup() {
         if (frequencyHz) gpa100ble::setFrequency(frequencyHz);
 #endif
     });
-    if (SIM_WIFI_SSID[0]) {
+    if (wifiSsid.length()) {
         WiFi.mode(WIFI_STA);
         WiFi.disconnect();
         delay(100);
@@ -1241,11 +1297,11 @@ void setup() {
         WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
         WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
         WiFi.setAutoReconnect(true);
-        WiFi.begin(SIM_WIFI_SSID, SIM_WIFI_PASSWORD);
+        WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
         WiFi.setTxPower(WIFI_POWER_8_5dBm);
         Serial.println("Wi-Fi connecting");
     } else {
-        Serial.println("Wi-Fi disabled: configure config.local.h to enable");
+        Serial.println("Wi-Fi not configured: use 'wifi SSID PASSWORD' on the USB serial port");
     }
 }
 
@@ -1272,7 +1328,7 @@ void loop() {
         }
     }
     static uint32_t lastWifiReport = 0;
-    if (SIM_WIFI_SSID[0] && !connected && millis() - lastWifiReport > 10000) {
+    if (wifiSsid.length() && !connected && millis() - lastWifiReport > 10000) {
         lastWifiReport = millis();
         Serial.printf("Wi-Fi status=%d (1=no SSID, 4=connect failed/wrong password, 6=wrong password/disconnected)\n",
                       static_cast<int>(WiFi.status()));

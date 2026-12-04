@@ -141,7 +141,7 @@ do not commit credentials) and set:
 
 | Define | Meaning |
 |---|---|
-| `SIM_WIFI_SSID` / `SIM_WIFI_PASSWORD` | Wi-Fi credentials |
+| `SIM_WIFI_SSID` / `SIM_WIFI_PASSWORD` | Default Wi-Fi credentials; the `wifi SSID PASSWORD` console command (USB serial only, saved in flash) overrides them |
 | `SIM_TCP_ENABLED` | `1` for the line console on TCP port 7373 (password protected) |
 | `WEB_ENABLED` / `WEB_PORT` | `1` for the web page (default port 80, password protected) |
 | `GPA100_BLE_ENABLED` / `GPA100_BLE_ADDR` | GPA-100 BLE link and its address |
@@ -170,6 +170,23 @@ used for flashing. Flashing replaces the board's existing firmware.
 For the M5Stack AtomS3 build use `pio run -e atoms3 -t upload` (upload port is set in
 `platformio.ini`; change `upload_port`/`monitor_port` to match your COM port). See
 [AtomS3 display](#atoms3-display).
+
+### Prebuilt AtomS3 firmware
+
+Each GitHub release has `atoms3-vX.Y-factory.bin` (bootloader, partitions and app in one
+image) for the M5Stack AtomS3. No toolchain is needed:
+
+```
+python -m esptool --chip esp32s3 --port COMx write_flash 0x0 atoms3-v1.0-factory.bin
+```
+
+`atoms3-vX.Y-app.bin` is the application alone (offset `0x10000`) for updating a board
+that already runs this firmware. The prebuilt image has no Wi-Fi credentials, the web page
+and TCP console are on, and the tuner hardware and antenna switch are off. Configure it
+from the USB serial console (115200 baud): `wifi SSID PASSWORD` and `tci HOST PORT`. The
+amplifier's BLE address is compiled in (`GPA100_BLE_ADDR` in `config.h`, currently the
+author's amp), so a different GPA-100 needs a build from source with its address set in
+`config.local.h` (`amp scan` lists nearby BLE devices).
 
 ## Password
 
@@ -221,6 +238,7 @@ antenna settings page edits the frequency ranges and switch outputs. The control
 | `passwd OLD NEW` | Change the password (4 to 32 characters, no spaces; saved to flash) |
 | `passwd reset` | Reset the password to `0000` (USB serial port only) |
 | `tci [HOST PORT]` | Show or set the TCI server (saved to flash) |
+| `wifi [SSID PASSWORD \| clear]` | Show the Wi-Fi SSID, or save new credentials (USB serial only; no spaces; restarts). `clear` restores the compiled-in defaults |
 | `amp` | GPA-100 link status, PTT delay statistics and poll counters |
 | `amp ptt reset` | Clear the PTT delay statistics |
 | `amp debug on\|off` | Log every received CI-V frame as `GPA-100 BLE RX:` (default off, not saved) |
