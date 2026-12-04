@@ -103,7 +103,7 @@ void drawMain(const Info& info) {
         for (const auto& m : kModes)
             if (!strcmp(m.key, info.ampPttMode)) text = m.text;
         canvas.setFont(&fonts::Font2);
-        canvas.setTextColor(info.ampPttBlocked ? TFT_ORANGE : TFT_GREEN, kBg);
+        canvas.setTextColor(info.ampPttBlocked ? TFT_RED : 0xFC60 /* dark orange */, kBg);
         canvas.setTextDatum(middle_center);
         canvas.drawString(text, kSize / 2, 80);
     }

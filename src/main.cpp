@@ -346,6 +346,22 @@ static bool saveAmpPttMode(uint8_t mode) {
     prefs.end();
     return ok;
 }
+
+static void loadAmpAddress() {
+    prefs.begin("rt11", true);
+    const String addr = prefs.getString("ampaddr", GPA100_BLE_ADDR);
+    const uint8_t type = prefs.getUChar("ampatype", 0);
+    prefs.end();
+    gpa100ble::begin(addr.c_str(), type);
+}
+
+static bool saveAmpAddress() {
+    prefs.begin("rt11", false);
+    const bool ok = prefs.putString("ampaddr", gpa100ble::address()) > 0 &&
+                    prefs.putUChar("ampatype", gpa100ble::addressType()) == 1;
+    prefs.end();
+    return ok;
+}
 #endif
 
 #if TUNER_HW_ENABLED
@@ -474,7 +490,7 @@ static void handleLine(char* line, Print& out) {
         showAntennaStatus(out);
         return;
     } else if (!strcmp(command, "help") && !arg) {
-        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | wifi [SSID PASSWORD | clear] (set on USB serial only) | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | pttmode off|on|vhf|hf | ptt reset | probe | civ HEX | debug on|off | scan] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
+        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | wifi [SSID PASSWORD | clear] (set on USB serial only) | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | pttmode off|on|vhf|hf | ptt reset | probe | civ HEX | debug on|off | scan | addr [NUMBER|AA:BB:CC:DD:EE:FF]] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
         return;
             } else if (!strcmp(command, "dim") && !arg2) {
                 if (arg) {
@@ -561,7 +577,25 @@ static void handleLine(char* line, Print& out) {
 #if GPA100_BLE_ENABLED
         if (arg && !strcmp(arg, "scan") && !arg2) {
             out.println("scanning 8 s...");
-            gpa100ble::scan(out, 8);
+            gpa100ble::requestScan(8);
+            // The BLE task scans between connection attempts, which can take several seconds.
+            for (int i = 0; i < 300 && gpa100ble::scanning(); i++) delay(100);
+            if (gpa100ble::scanning()) out.println("ERROR scan still running; try amp scan again shortly");
+            else gpa100ble::printScan(out);
+            return;
+        }
+        if (arg && !strcmp(arg, "addr") && arg2) {
+            char* end = nullptr;
+            const unsigned long number = strtoul(arg2, &end, 10);
+            const bool ok = !*end ? gpa100ble::selectScan(number) : gpa100ble::setAddress(arg2);
+            if (!ok) {
+                out.println("ERROR usage: amp addr NUMBER (from amp scan) | amp addr AA:BB:CC:DD:EE:FF");
+                return;
+            }
+            out.println(saveAmpAddress() ? "OK saved; reconnecting" : "WARNING could not save to flash");
+        }
+        if (arg && !strcmp(arg, "addr")) {
+            out.printf("GPA-100 BLE target %s type=%u\n", gpa100ble::address(), gpa100ble::addressType());
             return;
         }
         if (arg && !strcmp(arg, "probe") && !arg2) {
@@ -609,7 +643,7 @@ static void handleLine(char* line, Print& out) {
         } else if (arg && !strcmp(arg, "ptt") && arg2 && !strcmp(arg2, "reset")) {
             gpa100ble::resetPttStats();
         } else if (arg) {
-            out.println("ERROR usage: amp [freq HZ | pttmode off|on|vhf|hf | ptt reset | probe | civ HEX | debug on|off | scan]");
+            out.println("ERROR usage: amp [freq HZ | pttmode off|on|vhf|hf | ptt reset | probe | civ HEX | debug on|off | scan | addr [NUMBER|AA:BB:CC:DD:EE:FF]]");
             return;
         }
         out.printf("GPA-100 BLE connected=%u ready=%u frequency=%llu Hz\n", gpa100ble::connected(),
@@ -1046,7 +1080,9 @@ const G=[
  ['PTT VHF only','amp pttmode vhf','Send BLE CI-V PTT only at or above 50 MHz; GPIO PTT is not affected (saved)'],
  ['PTT HF only','amp pttmode hf','DEFAULT. Send BLE CI-V PTT only below 50 MHz; GPIO PTT is not affected (saved)'],
  ['Send frequency','amp freq {}','Test frequency in Hz',['Hz']],
- ['Scan BLE','amp scan','Scan 8 s for BLE devices (page waits)'],
+ ['Scan BLE','amp scan','Scan 8 s for BLE devices and list them numbered (page waits; * = looks like a GPA-100)'],
+ ['Show amp address','amp addr','Current BLE address the bridge connects to'],
+ ['Select amp','amp addr {}','Number from the last scan, or an address AA:BB:CC:DD:EE:FF; saved, reconnects',['number or address']],
  ['Probe','amp probe','Send read-only CI-V queries; replies appear in the serial log'],
  ['CI-V debug on','amp debug on','Log every received CI-V frame to the serial log (not saved)'],
  ['CI-V debug off','amp debug off','DEFAULT. Do not log received CI-V frames'],
@@ -1072,8 +1108,8 @@ const G=[
  ['Show dim','dim','Current LED / LCD backlight brightness'],
  ['Set dim','dim {}','Brightness 0-255, saved (default 19 LEDs, 128 AtomS3 LCD)',['0-255']],
  ['LED test','ledtest','Light each LED in turn (about 12 s, prototype only)']]],
-['Password',[
- ['Change','passwd {} {}','4 to 32 characters, no spaces, saved',['old','new'],false,true]]]];
+['Login password (web page and TCP console, not Wi-Fi)',[
+ ['Change','passwd {} {}','Login password, 4 to 32 characters, no spaces, saved. The Wi-Fi password is set on USB serial only (wifi command)',['old','new'],false,true]]]];
 const groups=document.getElementById('groups'),out=document.getElementById('out');
 // Rows whose option is active when the /status text matches.
 const ACT={'amp pttmode off':/pttmode=off/,'amp pttmode on':/pttmode=on/,'amp pttmode vhf':/pttmode=vhf/,'amp pttmode hf':/pttmode=hf/,
@@ -1139,7 +1175,23 @@ static void webBegin() {
         if (webAuthorized()) web.send_P(200, "text/html", kAntennaPage);
     });
     web.on("/control", HTTP_GET, [] {
-        if (webAuthorized()) web.send_P(200, "text/html", kControlPage);
+        if (!webAuthorized()) return;
+        // Hide groups for hardware this build does not have; runs after the page script built them.
+        String hide = "<script>const OFF=[";
+        if (!TUNER_HW_ENABLED) hide += "'Tuner',";
+        if (!TUNER_HW_ENABLED && !LEDS_ENABLED) hide += "'Simulator',";
+        if (!LEDS_ENABLED && !DISPLAY_ENABLED) hide += "'LEDs',";
+        hide += "];for(const l of document.querySelectorAll('legend'))if(OFF.includes(l.textContent))l.parentNode.remove();";
+        if (!LEDS_ENABLED && DISPLAY_ENABLED)
+            hide += "for(const l of document.querySelectorAll('legend'))if(l.textContent==='LEDs')"
+                    "{l.textContent='Display';for(const b of l.parentNode.querySelectorAll('button'))"
+                    "if(b.textContent==='LED test')b.parentNode.remove()}";
+        hide += "</script>";
+        web.setContentLength(CONTENT_LENGTH_UNKNOWN);
+        web.send(200, "text/html", "");
+        web.sendContent_P(kControlPage);
+        web.sendContent(hide);
+        web.sendContent("");
     });
     web.on("/antenna/config", HTTP_GET, [] {
         if (!webAuthorized()) return;
@@ -1192,7 +1244,7 @@ void setup() {
     antennaSwitchBegin();
 #if GPA100_BLE_ENABLED
     loadAmpPttBlock();
-    gpa100ble::begin(GPA100_BLE_ADDR);
+    loadAmpAddress();
 #endif
 #if TUNER_HW_ENABLED
     if (tuneEnabled) tunerBegin();

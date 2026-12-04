@@ -19,6 +19,25 @@ const NimBLEUUID kCharUuid("ffe1");
 constexpr uint32_t kRetryMs = 1000;
 
 NimBLEAddress* amplifier = nullptr;
+char targetAddr[18] = "";             // current target, lowercase text
+uint8_t volatile targetType = 0;
+char pendingAddr[18] = "";            // handed to the BLE task, which applies it
+uint8_t volatile pendingType = 0;
+bool volatile addrChanged = false;
+
+constexpr size_t kMaxScan = 24;
+struct ScanEntry {
+    char addr[18];
+    char name[33];
+    uint8_t type;
+    int8_t rssi;
+    bool gpa;
+};
+ScanEntry scanList[kMaxScan];
+size_t volatile scanCount = 0;
+uint32_t scanSeconds = 8;
+bool volatile scanRequested = false;
+bool volatile scanBusy = false;
 NimBLEClient* client = nullptr;
 NimBLERemoteCharacteristic* volatile uart = nullptr;
 uint64_t volatile currentHz = 0;
@@ -212,10 +231,49 @@ bool connectAmplifier() {
     return true;
 }
 
+void runScan() {
+    NimBLEScan* scanner = NimBLEDevice::getScan();
+    scanner->setActiveScan(true);
+    scanner->setInterval(100);
+    scanner->setWindow(99);
+    NimBLEScanResults results = scanner->start(scanSeconds, false);
+    size_t n = 0;
+    // Devices offering the amp's serial service first, then the rest, so the amp is never cut off.
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < results.getCount() && n < kMaxScan; i++) {
+            NimBLEAdvertisedDevice d = results.getDevice(i);
+            const bool gpa = d.isAdvertisingService(kServiceUuid);
+            if (gpa != (pass == 0)) continue;
+            ScanEntry& e = scanList[n++];
+            strlcpy(e.addr, d.getAddress().toString().c_str(), sizeof(e.addr));
+            strlcpy(e.name, d.getName().c_str(), sizeof(e.name));
+            e.type = d.getAddressType();
+            e.rssi = d.getRSSI();
+            e.gpa = gpa;
+        }
+    }
+    scanCount = n;
+    scanner->clearResults();
+}
+
+void applyAddress() {
+    addrChanged = false;
+    delete amplifier;
+    amplifier = new NimBLEAddress(std::string(pendingAddr), pendingType);
+    Serial.printf("GPA-100 BLE target %s\n", pendingAddr);
+    if (client && client->isConnected()) client->disconnect();
+}
+
 // All BLE work runs in this task: connection attempts and writes block for seconds, and the main
 // loop can stall for seconds in the TCI WebSocket connect, which would starve the amp's polling.
 void bleTask(void*) {
     for (;;) {
+        if (addrChanged) applyAddress();
+        if (scanRequested) {
+            scanRequested = false;
+            runScan();
+            scanBusy = false;
+        }
         if (!connected()) {
             uart = nullptr;
             if (!connectAmplifier()) vTaskDelay(pdMS_TO_TICKS(kRetryMs));
@@ -234,9 +292,11 @@ void bleTask(void*) {
 
 }  // namespace
 
-void begin(const char* address) {
+void begin(const char* address, uint8_t type) {
     NimBLEDevice::init("");
-    amplifier = new NimBLEAddress(std::string(address), BLE_ADDR_PUBLIC);
+    strlcpy(targetAddr, address, sizeof(targetAddr));
+    targetType = type;
+    amplifier = new NimBLEAddress(std::string(address), type);
     Serial.printf("GPA-100 BLE target %s\n", address);
     xTaskCreate(bleTask, "gpa100_ble", 6144, nullptr, 1, nullptr);
 }
@@ -319,20 +379,53 @@ void printStats(Print& out) {
     out.println();
 }
 
-void scan(Print& out, uint32_t seconds) {
-    NimBLEScan* scanner = NimBLEDevice::getScan();
-    scanner->setActiveScan(true);
-    scanner->setInterval(100);
-    scanner->setWindow(99);
-    NimBLEScanResults results = scanner->start(seconds, false);
-    out.printf("BLE scan: %d devices\n", results.getCount());
-    for (int i = 0; i < results.getCount(); i++) {
-        NimBLEAdvertisedDevice d = results.getDevice(i);
-        out.printf("%s type=%u rssi=%d name=\"%s\" %s\n", d.getAddress().toString().c_str(), d.getAddressType(),
-                   d.getRSSI(), d.getName().c_str(), d.haveServiceUUID() ? d.getServiceUUID().toString().c_str() : "");
-    }
-    scanner->clearResults();
+void requestScan(uint32_t seconds) {
+    if (scanBusy) return;
+    scanSeconds = seconds;
+    scanBusy = true;
+    scanRequested = true;
 }
+
+bool scanning() { return scanBusy; }
+
+void printScan(Print& out) {
+    out.printf("BLE scan: %u devices (* = offers the GPA-100 serial service, > = current target)\n",
+               static_cast<unsigned>(scanCount));
+    for (size_t i = 0; i < scanCount; i++) {
+        const ScanEntry& e = scanList[i];
+        out.printf("%2u%c%c %s type=%u rssi=%d name=\"%s\"\n", static_cast<unsigned>(i + 1), e.gpa ? '*' : ' ',
+                   !strcasecmp(e.addr, targetAddr) ? '>' : ' ', e.addr, e.type, e.rssi, e.name);
+    }
+    out.printf("Current target %s%s. A connected amp does not advertise, so it will not be listed.\n", targetAddr,
+               connected() ? " (connected)" : "");
+    out.println("Nothing is changed unless you enter: amp addr NUMBER");
+}
+
+bool selectScan(size_t number) {
+    if (number < 1 || number > scanCount) return false;
+    return setAddress(scanList[number - 1].addr);
+}
+
+bool setAddress(const char* text) {
+    unsigned b[6];
+    char tail = 0;
+    if (!text || sscanf(text, "%2x:%2x:%2x:%2x:%2x:%2x%c", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &tail) != 6)
+        return false;
+    uint8_t type = 0;
+    char normalized[18];
+    snprintf(normalized, sizeof(normalized), "%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5]);
+    for (size_t i = 0; i < scanCount; i++)
+        if (!strcasecmp(scanList[i].addr, normalized)) type = scanList[i].type;
+    strlcpy(pendingAddr, normalized, sizeof(pendingAddr));
+    pendingType = type;
+    strlcpy(targetAddr, normalized, sizeof(targetAddr));
+    targetType = type;
+    addrChanged = true;
+    return true;
+}
+
+const char* address() { return targetAddr; }
+uint8_t addressType() { return targetType; }
 
 void loop() {}
 

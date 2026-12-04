@@ -77,9 +77,11 @@ Set up:
 
 1. On the amplifier, enable **Auto** band and select **BT** as the band source
    (not analog voltage).
-2. Put the amplifier's BLE address in `GPA100_BLE_ADDR` (`config.h` or
-   `config.local.h`) and set `GPA100_BLE_ENABLED 1`. `amp scan` lists nearby
-   devices; look for service `0xffe0`.
+2. Set `GPA100_BLE_ENABLED 1`. Choose the amp at run time: switch the amp on but
+   leave it unconnected (a connected amp does not advertise), run `amp scan` (the
+   amp is listed first, marked `*`, service `0xffe0`), then `amp addr NUMBER`. You
+   can also type `amp addr AA:BB:CC:DD:EE:FF`, or use the Scan and Select buttons on
+   the `/control` page. The choice is saved; `GPA100_BLE_ADDR` is only the default.
 3. Set the TCI server with `tci HOST PORT`.
 
 The amplifier follows the TCI `tx_frequency` (VFO B when split is on, otherwise VFO A),
@@ -183,10 +185,9 @@ python -m esptool --chip esp32s3 --port COMx write_flash 0x0 atoms3-v1.0-factory
 `atoms3-vX.Y-app.bin` is the application alone (offset `0x10000`) for updating a board
 that already runs this firmware. The prebuilt image has no Wi-Fi credentials, the web page
 and TCP console are on, and the tuner hardware and antenna switch are off. Configure it
-from the USB serial console (115200 baud): `wifi SSID PASSWORD` and `tci HOST PORT`. The
-amplifier's BLE address is compiled in (`GPA100_BLE_ADDR` in `config.h`, currently the
-author's amp), so a different GPA-100 needs a build from source with its address set in
-`config.local.h` (`amp scan` lists nearby BLE devices).
+from the USB serial console (115200 baud): `wifi SSID PASSWORD`, `tci HOST PORT`, then
+`amp scan` and `amp addr NUMBER` to pick your GPA-100 (the default address is the
+author's amp).
 
 ## Password
 
@@ -246,7 +247,8 @@ antenna settings page edits the frequency ranges and switch outputs. The control
 | `amp civ HEX` | Send one CI-V frame from the hex command bytes, e.g. `amp civ 1C0100` sends `FE FE E0 A4 1C 00 FD`; unvetted, can change amp state |
 | `amp pttmode off\|on\|vhf\|hf` | Bluetooth CI-V PTT to the amp only (not the GPIO PTT output): never, always, VHF only (at or above 50 MHz) or HF only (default); saved in flash |
 | `amp freq HZ` | Send a test frequency to the amplifier |
-| `amp scan` | Scan 8 s for BLE devices |
+| `amp scan` | Scan 8 s for BLE devices, numbered; GPA-100s marked `*` |
+| `amp addr [NUMBER \| AA:BB:CC:DD:EE:FF]` | Show or select (and save) the amp to connect to |
 | `dim [0-255]` | LED brightness (saved to flash) |
 | `ledtest` | Light each LED in turn |
 | `tuner enable` / `tuner disable` | Enable or disable the tune feature (saved to flash, default disabled; `rt11` still works as an alias) |
