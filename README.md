@@ -11,7 +11,7 @@ S3 or AtomS3 (with its small colour screen) is a good target.
 **Supported devices so far:**
 
 - **Amplifier:** Xiegu GPA-100 RF amplifier (BLE, band following and PTT).
-- **Tuner:** LDG RT-11 remote tuner, and likely other similar LDG tuners that use the
+- **Tuner:** (In dev, off by default) LDG RT-11 remote tuner, and likely other similar LDG tuners that use the
   same tune/bypass interface. The tuner feature is **optional** and off by default.  Likely put this on ice in favor of work on the ATR-1000 tuner whcih shoudl be TCI compatible (TBD).
 - **Antenna switch:** configurable band outputs for external SP4T/SP6T coax-switch
   drivers (enabled in the current prototype configuration).
