@@ -333,6 +333,9 @@ void TCIClient::configureWebSocket() {
         return;
     }
 
+    // This native client has no browser origin; the library defaults to file://.
+    wsClient.setExtraHeaders("");
+
     // Set event handler using lambda to capture 'this'
     wsClient.onEvent([](WStype_t type, uint8_t* payload, size_t length) {
         if (TCIClient::instance != nullptr) {

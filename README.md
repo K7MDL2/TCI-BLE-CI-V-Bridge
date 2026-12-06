@@ -84,6 +84,10 @@ Set up:
    the `/control` page. The choice is saved; `GPA100_BLE_ADDR` is only the default.
 3. Set the TCI server with `tci HOST PORT`.
 
+The bridge omits the WebSocket `Origin` header: it is a native client, not a
+web page. This allows it to connect to sdroxide 1.8.1 without relaxing the
+server's browser-origin protection.
+
 The amplifier follows the TCI `tx_frequency` (VFO B when split is on, otherwise VFO A),
 so the band is correct for transmit in split operation. If the server never sends
 `tx_frequency`, it falls back to VFO A. If the amplifier only allows one BLE
