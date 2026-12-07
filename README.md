@@ -233,7 +233,8 @@ antenna settings page edits the frequency ranges and switch outputs. The control
 (`/control`) has a button or a small form for every console command except `login` and
 `passwd reset`, and shows each command's reply.
 
-<img width="918" height="522" alt="image" src="https://github.com/user-attachments/assets/e0dba4d6-07c0-4f13-84bc-c7fe6d3e5042" />
+<img width="1035" height="653" alt="image" src="https://github.com/user-attachments/assets/4d0982a2-6504-464a-baea-af28721104d7" />
+
 
 | Command | Action |
 |---|---|
@@ -316,9 +317,12 @@ The built-in web server (trusted LAN only, password protected) has a status page
 command box, a controls page with a button for every console command (defaults marked,
 active options highlighted light blue), and the antenna switch settings.
 
-<img src="docs/web-status.png" width="260" alt="Status page">
-<img src="docs/web-controls.png" width="200" alt="Controls page">
-<img src="docs/web-antenna.png" width="260" alt="Antenna switch settings">
+<img width="1035" height="653" alt="image" src="https://github.com/user-attachments/assets/6fe2a9c7-5d97-4ae8-b4cd-f1fedb8e1d91" />
+
+<img width="558" height="757" alt="image" src="https://github.com/user-attachments/assets/355eb636-0556-4ac8-a429-ce3404f1c370" />
+
+<img width="630" height="822" alt="image" src="https://github.com/user-attachments/assets/c7977c13-0291-4a77-b056-8b2dc830a3e1" />
+
 
 ## Prototype LEDs
 
