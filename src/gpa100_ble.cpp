@@ -267,8 +267,12 @@ void applyAddress() {
 // All BLE work runs in this task: connection attempts and writes block for seconds, and the main
 // loop can stall for seconds in the TCI WebSocket connect, which would starve the amp's polling.
 void bleTask(void*) {
+    uint32_t retryMs = kRetryMs;
     for (;;) {
-        if (addrChanged) applyAddress();
+        if (addrChanged) {
+            applyAddress();
+            retryMs = kRetryMs;
+        }
         if (scanRequested) {
             scanRequested = false;
             runScan();
@@ -276,9 +280,25 @@ void bleTask(void*) {
         }
         if (!connected()) {
             uart = nullptr;
-            if (!connectAmplifier()) vTaskDelay(pdMS_TO_TICKS(kRetryMs));
+            // Avoid 2.4 GHz BLE connect contention while the radio is actively keyed.
+            if (currentPtt) {
+                vTaskDelay(pdMS_TO_TICKS(100));
+                continue;
+            }
+            if (connectAmplifier()) {
+                retryMs = kRetryMs;
+            } else {
+                // Sleep in 200 ms slices so addrChanged / scanRequested respond promptly.
+                const uint32_t waitEnd = millis() + retryMs;
+                while (millis() < waitEnd && !addrChanged && !scanRequested) {
+                    vTaskDelay(pdMS_TO_TICKS(200));
+                }
+                if (retryMs < 5000) retryMs = 5000;
+                else if (retryMs < 15000) retryMs = 15000;
+            }
             continue;
         }
+        retryMs = kRetryMs;
         processRequests();
         syncPtt();
         serviceCiv();

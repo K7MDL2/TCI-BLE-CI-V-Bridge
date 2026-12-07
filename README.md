@@ -189,62 +189,69 @@ python -m esptool --chip esp32s3 --port COMx write_flash 0x0 atoms3-v1.0-factory
 `atoms3-vX.Y-app.bin` is the application alone (offset `0x10000`) for updating a board
 that already runs this firmware. The prebuilt image has no Wi-Fi credentials, the web page
 and TCP console are on, and the tuner hardware and antenna switch are off. Configure it
-from the USB serial console (115200 baud): `wifi SSID PASSWORD`, `tci HOST PORT`, then
-`amp scan` and `amp addr NUMBER` to pick your GPA-100 (the default address is the
-author's amp).
+from the USB serial console (115200 baud): `wifi SSID PASSWORD`, `web auth USER PASSWORD`,
+`tci HOST PORT`, then `amp scan`, `amp scan list`, and `amp addr NUMBER` to pick your
+GPA-100 (the default address is the author's amp).
 
 ## Password
 
-The web page (user `admin`) and the TCP console are protected by one password. The
-default is **`0000`**: change it before putting the board on a shared network.
+The web page and the TCP console are protected by a username and password stored in
+flash as a random 16-byte salt and 1000-round `SHA-256` hash (never plaintext).
+There is **no default password**: the web UI returns `403 Forbidden` (and TCP `login`
+is locked) until credentials are configured via the USB serial console.
 
-- **Change it:** `passwd OLD NEW` on any interface (USB serial, logged-in TCP console
-  or the web command box). It is stored in flash and survives power cycles and
-  firmware updates. A wrong password is delayed by 1 s per attempt.
-- **Forgot it or locked out:** connect a USB cable to the console serial port (115200
-  baud, newline-terminated) and enter `passwd reset`. This restores `0000`. It works
-  only on the USB serial port, so it needs physical access to the board; it is
-  deliberately refused over Wi-Fi.
+- **Set or reset credentials (USB serial only):** connect a USB cable to the console
+  serial port (115200 baud) and run `web auth USER PASSWORD` (username 1–32 chars
+  without `:`, password 6–63 chars, no spaces). It is deliberately refused over HTTP
+  and TCP.
+- **Lock the web UI (USB serial only):** run `web clear` on the USB serial console to
+  erase stored credentials.
+- **Brute-force rate limiting:** failed web or TCP login attempts trigger a
+  non-blocking 1 s cooldown (`429 Too Many Requests` on HTTP) so TCI PTT handling is
+  never stalled.
 - **No USB serial access:** erase the flash (`pio run -e prototype -t erase`) and
-  reflash. This also clears the saved TCI server, brightness, tune setting and
+  reflash. This also clears saved Wi-Fi, TCI server, brightness, tune, and
   antenna-switch configuration.
 
-The USB serial port itself is not password protected. The password is stored
-unencrypted in flash and sent unencrypted over Wi-Fi (HTTP Basic, plain TCP), so it
-keeps casual users out but is not strong security: keep the board on a trusted LAN.
+The USB serial port itself is not password protected. Because HTTP Basic and plain TCP
+are unencrypted on the wire, keep the board on a trusted LAN.
 
 ## Console commands
 
-Available on USB serial and, if enabled, over TCP.
+Available on USB serial (with a `>` prompt, character echo, and backspace) and, if
+enabled, over TCP. Use `log off` or `log error` to prevent periodic logs from
+scrolling menus off screen.
 
 **TCP console:** set `SIM_TCP_ENABLED 1` (port `SIM_TCP_PORT`, default 7373) and
-configure Wi-Fi. The board prints its IP at boot (`Wi-Fi connected: <IP>`); a DHCP
-reservation keeps it fixed. Connect with any raw TCP client, for example PuTTY in
-Raw mode, `nc IP 7373` or `telnet IP 7373`, and type the same commands as on
-serial, one per line, after logging in with `login PASSWORD` (see Password). Replies
-go to the issuing connection. It is unencrypted, so use it only on a trusted LAN, and
-it accepts one client at a time.
+configure Wi-Fi and `web auth`. The board prints its IP at boot (`Wi-Fi connected: <IP>`),
+or you can set a static IP with `wifi ip`. Connect with any raw TCP client (PuTTY Raw,
+`nc IP 7373`, or `telnet IP 7373`), and type commands one per line after logging in with
+`login PASSWORD`. Replies go to the issuing connection. It is unencrypted, so use it
+only on a trusted LAN, and it accepts one client at a time.
 
-**Web page:** set `WEB_ENABLED 1` and open `http://<board IP>/` in a browser. Sign in
-with user `admin` and the password (HTTP Basic, unencrypted). It shows live status
-(refreshed every 2 s: simulator, TCI target, GPA-100 link, tune feature and antenna
-switch) and has a command box that accepts the same commands as the console. The
-antenna settings page edits the frequency ranges and switch outputs. The controls page
-(`/control`) has a button or a small form for every console command except `login` and
-`passwd reset`, and shows each command's reply.
+**Web page:** set `WEB_ENABLED 1`, configure credentials on USB serial (`web auth USER PASSWORD`),
+and open `http://<board IP>/` in a browser. Sign in with your username and password
+(HTTP Basic). It shows live status (refreshed every 3 s), one-click status/command
+buttons, and a command box. The antenna settings page (`/antenna`) edits frequency
+ranges and switch outputs. The controls page (`/control`) has buttons/forms for TCI,
+Wi-Fi, GPA-100 BLE, tuner, simulator, and LEDs, and shows each command's reply.
 
 <img width="1035" height="653" alt="image" src="https://github.com/user-attachments/assets/4d0982a2-6504-464a-baea-af28721104d7" />
 
-
 | Command | Action |
 |---|---|
-| `help`, `status` | Help and simulator status |
+| `help` / `?`, `status` | Formatted help menu and simulator/system status |
+| `log [off\|error\|warn\|tci\|info]` | Show or set console log output (default `info`; `off`/`error` stop scrolling) |
 | `antenna` | Show the current frequency-to-output selection |
 | `login PASSWORD` | Unlock a TCP console session |
-| `passwd OLD NEW` | Change the password (4 to 32 characters, no spaces; saved to flash) |
-| `passwd reset` | Reset the password to `0000` (USB serial port only) |
+| `web` | Show Web UI login status (configured username or locked) |
+| `web auth USER PASSWORD` | Set initial Web UI/TCP username and password or reset password (USB serial only; stored as salted SHA-256 hash) |
+| `web clear` | Erase stored Web UI/TCP login credentials and lock web access (USB serial only) |
 | `tci [HOST PORT]` | Show or set the TCI server (saved to flash) |
-| `wifi [SSID PASSWORD \| clear]` | Show the Wi-Fi SSID, or save new credentials (USB serial only; no spaces; restarts). `clear` restores the compiled-in defaults |
+| `wifi [SSID PASSWORD \| clear]` | Show Wi-Fi SSID/BSSID/RSSI/IP/TX power, or save/clear credentials (USB serial only; no spaces; restarts) |
+| `wifi bssid <mac\|auto>` | Pin and save a specific AP BSSID (`aa:bb:cc:dd:ee:ff`) or return to `auto` (restarts) |
+| `wifi ip <ip> [mask] [gw] \| dhcp` | Set and save a static IPv4 address (omitted mask/gw inherit current values) or switch to DHCP (restarts) |
+| `wifi txpower <2-20\|auto>` | Pin and save max Wi-Fi TX power in dBm, or enable automatic close-range backoff (`20 -> 14 -> 11 -> 8 dBm`, saves settled level) |
 | `amp` | GPA-100 link status, PTT delay statistics and poll counters |
 | `amp ptt reset` | Clear the PTT delay statistics |
 | `amp debug on\|off` | Log every received CI-V frame as `GPA-100 BLE RX:` (default off, not saved) |
@@ -252,10 +259,11 @@ antenna settings page edits the frequency ranges and switch outputs. The control
 | `amp civ HEX` | Send one CI-V frame from the hex command bytes, e.g. `amp civ 1C0100` sends `FE FE E0 A4 1C 00 FD`; unvetted, can change amp state |
 | `amp pttmode off\|on\|vhf\|hf` | Bluetooth CI-V PTT to the amp only (not the GPIO PTT output): never, always, VHF only (at or above 50 MHz) or HF only (default); saved in flash |
 | `amp freq HZ` | Send a test frequency to the amplifier |
-| `amp scan` | Scan 8 s for BLE devices, numbered; GPA-100s marked `*` |
+| `amp scan` | Start a non-blocking 8 s BLE scan (does not stall TCI PTT) |
+| `amp scan list` | Show numbered BLE devices from the last scan; GPA-100s marked `*` |
 | `amp addr [NUMBER \| AA:BB:CC:DD:EE:FF]` | Show or select (and save) the amp to connect to |
-| `dim [0-255]` | LED brightness (saved to flash) |
-| `ledtest` | Light each LED in turn |
+| `dim [0-255]` | LED / LCD backlight brightness (saved to flash) |
+| `ledtest` | Light each LED in turn (non-blocking) |
 | `tuner enable` / `tuner disable` | Enable or disable the tune feature (saved to flash, default disabled; `rt11` still works as an alias) |
 | `tuner` | Tune feature and tuner link state |
 | `tuner tune` / `bypass` / `abort` | Bench control of the tuner (feature must be enabled) |

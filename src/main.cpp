@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include <esp_log.h>
 #include <esp_random.h>
+#include <esp_wifi.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/sha256.h>
 #include <cerrno>
@@ -97,12 +98,167 @@ static bool saveTciTarget(const char* host, uint16_t port) {
 // SIM_WIFI_SSID/SIM_WIFI_PASSWORD from config.local.h are used until something is saved.
 static String wifiSsid = SIM_WIFI_SSID;
 static String wifiPass = SIM_WIFI_PASSWORD;
+static bool wifiBssidPinned = false;
+static uint8_t wifiBssid[6] = {};
+static bool wifiStaticIp = false;
+static IPAddress wifiIpAddr, wifiMaskAddr, wifiGwAddr;
+static bool wifiTxPowerAuto = true;
+static int8_t wifiManualQdbm = 0;      // 8..80 when manual
+static int8_t wifiAutoSavedQdbm = 0;   // 8..80 when auto settled
+static bool wifiTxBackoffActive = false;
+static bool wifiTxGaveUp = false;
+static int8_t wifiTxOrigQdbm = 80;
+static volatile uint32_t wifiLinkIssues = 0;
 
 static void loadWifi() {
     prefs.begin("rt11", true);
     wifiSsid = prefs.getString("wssid", SIM_WIFI_SSID);
     wifiPass = prefs.getString("wpass", SIM_WIFI_PASSWORD);
+    wifiBssidPinned = (prefs.getBytes("wbssid", wifiBssid, 6) == 6);
+    wifiStaticIp = prefs.getBool("wip_st", false);
+    if (wifiStaticIp) {
+        wifiIpAddr = IPAddress(prefs.getUInt("wip", 0));
+        wifiMaskAddr = IPAddress(prefs.getUInt("wmask", 0));
+        wifiGwAddr = IPAddress(prefs.getUInt("wgw", 0));
+        if (static_cast<uint32_t>(wifiIpAddr) == 0 || static_cast<uint32_t>(wifiMaskAddr) == 0) {
+            wifiStaticIp = false;
+        }
+    }
+    const int8_t manual = prefs.getChar("wtxpwr", 0);
+    const int8_t autoSaved = prefs.getChar("wautopwr", 0);
     prefs.end();
+    if (manual >= 8 && manual <= 80) {
+        wifiTxPowerAuto = false;
+        wifiManualQdbm = manual;
+        wifiAutoSavedQdbm = 0;
+        wifiTxBackoffActive = false;
+    } else {
+        wifiTxPowerAuto = true;
+        wifiManualQdbm = 0;
+        wifiAutoSavedQdbm = (autoSaved >= 8 && autoSaved <= 80) ? autoSaved : 0;
+        wifiTxBackoffActive = (wifiAutoSavedQdbm >= 8 && wifiAutoSavedQdbm < 80);
+    }
+}
+
+static void applyInitialWifiTxPower() {
+    if (!wifiTxPowerAuto && wifiManualQdbm >= 8 && wifiManualQdbm <= 80) {
+        esp_wifi_set_max_tx_power(wifiManualQdbm);
+        Serial.printf("Wi-Fi TX power: %d.%02d dBm (manual, restored)\n",
+                      wifiManualQdbm / 4, (wifiManualQdbm % 4) * 25);
+    } else if (wifiAutoSavedQdbm >= 8 && wifiAutoSavedQdbm <= 80) {
+        esp_wifi_set_max_tx_power(wifiAutoSavedQdbm);
+        Serial.printf("Wi-Fi TX power: auto (restored last resolved %d.%02d dBm)\n",
+                      wifiAutoSavedQdbm / 4, (wifiAutoSavedQdbm % 4) * 25);
+    } else {
+        esp_wifi_set_max_tx_power(80);
+        Serial.println("Wi-Fi TX power: auto (starting at 20.00 dBm; steps 20->14->11->8 dBm)");
+    }
+}
+
+static bool saveWifiManualTxPower(int8_t qdbm) {
+    prefs.begin("rt11", false);
+    const bool ok = prefs.putChar("wtxpwr", qdbm) == 1;
+    prefs.end();
+    if (ok) {
+        wifiTxPowerAuto = false;
+        wifiManualQdbm = qdbm;
+        wifiTxBackoffActive = false;
+    }
+    return ok;
+}
+
+static void saveWifiAutoTxPower(int8_t qdbm) {
+    prefs.begin("rt11", false);
+    if (qdbm >= 8 && qdbm <= 80) prefs.putChar("wautopwr", qdbm);
+    else prefs.remove("wautopwr");
+    prefs.end();
+    wifiAutoSavedQdbm = qdbm;
+}
+
+static void resetWifiAutoTxPower() {
+    prefs.begin("rt11", false);
+    prefs.remove("wtxpwr");
+    prefs.remove("wautopwr");
+    prefs.end();
+    wifiTxPowerAuto = true;
+    wifiManualQdbm = 0;
+    wifiAutoSavedQdbm = 0;
+    wifiTxBackoffActive = false;
+    wifiTxGaveUp = false;
+    wifiTxOrigQdbm = 80;
+    wifiLinkIssues = 0;
+    esp_wifi_set_max_tx_power(80);
+}
+
+static bool logInfoEnabled();
+static bool logWarnEnabled();
+
+static void maybeAdjustWifiTxPower() {
+    static constexpr int8_t kSteps[] = {80, 56, 44, 32};  // 20, 14, 11, 8 dBm
+    if (!wifiTxPowerAuto || WiFi.status() != WL_CONNECTED) return;
+    int8_t curQdbm = 80;
+    if (esp_wifi_get_max_tx_power(&curQdbm) != ESP_OK) return;
+    const int8_t rssi = static_cast<int8_t>(WiFi.RSSI());
+    const uint32_t issues = wifiLinkIssues;
+    wifiLinkIssues = 0;
+
+    if (!wifiTxGaveUp && rssi >= -65 && issues > 0) {
+        int8_t nextQdbm = 0;
+        for (int8_t step : kSteps) {
+            if (step < curQdbm) {
+                nextQdbm = step;
+                break;
+            }
+        }
+        if (nextQdbm >= 32) {
+            if (!wifiTxBackoffActive) {
+                wifiTxOrigQdbm = curQdbm;
+                wifiTxBackoffActive = true;
+            }
+            if (esp_wifi_set_max_tx_power(nextQdbm) == ESP_OK && logWarnEnabled()) {
+                Serial.printf("Wi-Fi auto TX power: %d.%02d -> %d.%02d dBm (RSSI=%d dBm, link_issues=%u)\n",
+                              curQdbm / 4, (curQdbm % 4) * 25, nextQdbm / 4, (nextQdbm % 4) * 25,
+                              rssi, static_cast<unsigned>(issues));
+            }
+        } else if (wifiTxBackoffActive) {
+            esp_wifi_set_max_tx_power(wifiTxOrigQdbm);
+            if (logWarnEnabled()) {
+                Serial.printf("Wi-Fi auto TX power: 8 dBm did not clear drops; reverting to %d.%02d dBm\n",
+                              wifiTxOrigQdbm / 4, (wifiTxOrigQdbm % 4) * 25);
+            }
+            wifiTxBackoffActive = false;
+            wifiTxGaveUp = true;
+        }
+        return;
+    }
+
+    if (wifiTxBackoffActive && issues == 0 && tci.isConnected() && wifiAutoSavedQdbm != curQdbm) {
+        saveWifiAutoTxPower(curQdbm);
+        if (logInfoEnabled()) {
+            Serial.printf("Wi-Fi auto TX power: settled at %d.%02d dBm; saved for next boot\n",
+                          curQdbm / 4, (curQdbm % 4) * 25);
+        }
+    }
+
+    if (wifiTxBackoffActive && rssi <= -70 && curQdbm < wifiTxOrigQdbm) {
+        int8_t nextQdbm = wifiTxOrigQdbm;
+        for (size_t i = sizeof(kSteps) / sizeof(kSteps[0]); i-- > 0;) {
+            if (kSteps[i] > curQdbm && kSteps[i] <= wifiTxOrigQdbm) {
+                nextQdbm = kSteps[i];
+                break;
+            }
+        }
+        if (esp_wifi_set_max_tx_power(nextQdbm) == ESP_OK) {
+            if (logInfoEnabled()) {
+                Serial.printf("Wi-Fi auto TX power: weak RSSI (%d dBm), raising %d.%02d -> %d.%02d dBm\n",
+                              rssi, curQdbm / 4, (curQdbm % 4) * 25, nextQdbm / 4, (nextQdbm % 4) * 25);
+            }
+            if (nextQdbm >= wifiTxOrigQdbm) {
+                wifiTxBackoffActive = false;
+                saveWifiAutoTxPower(0);
+            }
+        }
+    }
 }
 
 static bool saveWifi(const char* ssid, const char* pass) {
@@ -117,8 +273,81 @@ static void clearWifi() {
     prefs.begin("rt11", false);
     prefs.remove("wssid");
     prefs.remove("wpass");
+    prefs.remove("wbssid");
+    prefs.remove("wip_st");
+    prefs.remove("wip");
+    prefs.remove("wmask");
+    prefs.remove("wgw");
     prefs.end();
+    wifiBssidPinned = false;
+    wifiStaticIp = false;
 }
+
+static bool parseMacAddr(const char* text, uint8_t out[6]) {
+    unsigned int b[6] = {};
+    int consumed = 0;
+    if (sscanf(text, "%2x:%2x:%2x:%2x:%2x:%2x%n",
+               &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &consumed) != 6 || text[consumed] != '\0') {
+        return false;
+    }
+    for (int i = 0; i < 6; ++i) out[i] = static_cast<uint8_t>(b[i]);
+    return true;
+}
+
+static bool saveWifiBssid(const uint8_t bssid[6]) {
+    prefs.begin("rt11", false);
+    const bool ok = prefs.putBytes("wbssid", bssid, 6) == 6;
+    prefs.end();
+    if (ok) {
+        memcpy(wifiBssid, bssid, 6);
+        wifiBssidPinned = true;
+    }
+    return ok;
+}
+
+static void clearWifiBssid() {
+    prefs.begin("rt11", false);
+    prefs.remove("wbssid");
+    prefs.end();
+    wifiBssidPinned = false;
+    memset(wifiBssid, 0, sizeof(wifiBssid));
+}
+
+static bool saveWifiStaticIp(const IPAddress& ip, const IPAddress& mask, const IPAddress& gw) {
+    prefs.begin("rt11", false);
+    const bool ok = prefs.putBool("wip_st", true) &&
+                    prefs.putUInt("wip", static_cast<uint32_t>(ip)) > 0 &&
+                    prefs.putUInt("wmask", static_cast<uint32_t>(mask)) > 0 &&
+                    prefs.putUInt("wgw", static_cast<uint32_t>(gw)) > 0;
+    prefs.end();
+    if (ok) {
+        wifiStaticIp = true;
+        wifiIpAddr = ip;
+        wifiMaskAddr = mask;
+        wifiGwAddr = gw;
+    }
+    return ok;
+}
+
+static void clearWifiStaticIp() {
+    prefs.begin("rt11", false);
+    prefs.putBool("wip_st", false);
+    prefs.end();
+    wifiStaticIp = false;
+}
+
+static uint32_t authCooldownUntilMs = 0;
+static bool authRateLimited() {
+    return authCooldownUntilMs != 0 && static_cast<int32_t>(millis() - authCooldownUntilMs) < 0;
+}
+static void setAuthCooldown() {
+    authCooldownUntilMs = millis() + 1000;
+}
+#if LEDS_ENABLED
+static bool ledTestActive = false;
+static size_t ledTestIndex = 0;
+static uint32_t ledTestNextMs = 0;
+#endif
 
 enum class LogPreset { Off, Error, Warn, Tci, Info };
 static LogPreset currentLogPreset = LogPreset::Info;
@@ -560,11 +789,13 @@ static void handleLine(char* line, Print& out) {
     if (!strcmp(command, "login") && arg && !arg2) {
         if (!webAuth.configured) {
             out.println("ERROR login not configured: run 'web auth USER PASSWORD' on USB serial console");
+        } else if (authRateLimited()) {
+            out.println("ERROR too many failed logins; wait 1 s");
         } else if (verifyPassword(arg)) {
             clientAuthed = true;
             out.println("OK logged in");
         } else {
-            delay(1000);  // slows password guessing
+            setAuthCooldown();
             out.println("ERROR wrong password");
         }
         return;
@@ -620,9 +851,12 @@ static void handleLine(char* line, Print& out) {
             "  log [off|error|warn|tci|info]\n"
             "                              Show or set log output (current: %s)\n"
             "  tci [HOST PORT]             Show or set/save TCI server target\n"
-            "  wifi [SSID PASSWORD|clear]  Show or set/clear Wi-Fi (USB serial only)\n"
+            "  wifi [SSID PASS|clear]      Show or set/clear Wi-Fi (USB serial only)\n"
+            "  wifi bssid <mac|auto>       Pin/save AP BSSID or auto\n"
+            "  wifi ip <ip> [mask] [gw]    Set/save static IPv4 (or 'wifi ip dhcp')\n"
+            "  wifi txpower <2-20|auto>    Pin/save TX power (dBm) or enable auto backoff\n"
             "  web [auth USER PASS|clear]  Show or set/clear Web UI login (USB serial only)\n"
-            "  amp [status|scan|addr|pttmode|freq|probe|civ|debug|ptt reset]\n"
+            "  amp [status|scan|scan list|addr|pttmode|freq|probe|civ|debug|ptt reset]\n"
             "                              GPA-100 BLE amplifier control\n"
             "  antenna                     Show frequency-to-antenna output selection\n"
             "  tuner [enable|disable|tune|bypass|abort]\n"
@@ -666,19 +900,109 @@ static void handleLine(char* line, Print& out) {
                 }
                 out.printf("LED dim level %u (0-255)\n", ledDuty);
         return;
-    } else if (!strcmp(command, "wifi") && !extra) {
-        // Credentials are only accepted on the USB serial port so they never cross the network.
-        if (arg && &out != &Serial) {
-            out.println("ERROR wifi settings are only accepted on the USB serial port");
+    } else if (!strcmp(command, "wifi")) {
+        if (arg && !strcmp(arg, "txpower") && arg2 && !extra) {
+            if (!strcmp(arg2, "auto")) {
+                resetWifiAutoTxPower();
+                out.println("Wi-Fi TX power set to auto (starting at 20.00 dBm; steps 20->14->11->8 dBm).");
+                return;
+            }
+            char* end = nullptr;
+            const long dbm = strtol(arg2, &end, 10);
+            if (end == arg2 || *end != '\0' || dbm < 2 || dbm > 20) {
+                out.println("ERROR usage: wifi txpower <2-20|auto>");
+                return;
+            }
+            const int8_t qdbm = static_cast<int8_t>(dbm * 4);
+            if (esp_wifi_set_max_tx_power(qdbm) != ESP_OK) {
+                out.println("ERROR failed to set Wi-Fi TX power");
+                return;
+            }
+            int8_t actual = qdbm;
+            esp_wifi_get_max_tx_power(&actual);
+            saveWifiManualTxPower(qdbm);
+            out.printf("Wi-Fi max TX power set to %d.%02d dBm (manual, saved).\n",
+                       actual / 4, (actual % 4) * 25);
             return;
         }
-        if (arg && !strcmp(arg, "clear") && !arg2) {
+        if (arg && !strcmp(arg, "bssid") && arg2 && !extra) {
+            if (!strcmp(arg2, "auto")) {
+                clearWifiBssid();
+                out.println("OK Wi-Fi BSSID set to auto (saved); restarting");
+                out.flush();
+                delay(300);
+                ESP.restart();
+            }
+            uint8_t bssid[6] = {};
+            if (!parseMacAddr(arg2, bssid)) {
+                out.println("ERROR usage: wifi bssid aa:bb:cc:dd:ee:ff | wifi bssid auto");
+                return;
+            }
+            if (!saveWifiBssid(bssid)) {
+                out.println("ERROR could not save BSSID to flash");
+                return;
+            }
+            out.printf("OK Wi-Fi BSSID pinned to %02x:%02x:%02x:%02x:%02x:%02x (saved); restarting\n",
+                       bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
+            out.flush();
+            delay(300);
+            ESP.restart();
+        }
+        if (arg && !strcmp(arg, "ip") && arg2) {
+            if (!strcmp(arg2, "dhcp") && !extra) {
+                clearWifiStaticIp();
+                out.println("OK Wi-Fi IP set to DHCP (saved); restarting");
+                out.flush();
+                delay(300);
+                ESP.restart();
+            }
+            const char* gwArg = strtok_r(nullptr, " \t", &save);
+            IPAddress ip, mask, gw;
+            if (!ip.fromString(arg2) || static_cast<uint32_t>(ip) == 0) {
+                out.println("ERROR invalid IPv4 address; usage: wifi ip <ip> [mask] [gw] | wifi ip dhcp");
+                return;
+            }
+            if (extra) {
+                if (!mask.fromString(extra) || static_cast<uint32_t>(mask) == 0) {
+                    out.println("ERROR invalid netmask");
+                    return;
+                }
+            } else {
+                mask = (WiFi.status() == WL_CONNECTED && static_cast<uint32_t>(WiFi.subnetMask()) != 0)
+                           ? WiFi.subnetMask() : IPAddress(255, 255, 255, 0);
+            }
+            if (gwArg) {
+                if (!gw.fromString(gwArg)) {
+                    out.println("ERROR invalid gateway");
+                    return;
+                }
+            } else if (WiFi.status() == WL_CONNECTED && static_cast<uint32_t>(WiFi.gatewayIP()) != 0) {
+                gw = WiFi.gatewayIP();
+            } else {
+                gw = IPAddress(ip[0], ip[1], ip[2], 1);
+            }
+            if (!saveWifiStaticIp(ip, mask, gw)) {
+                out.println("ERROR could not save static IP to flash");
+                return;
+            }
+            out.printf("OK static IP saved: %s mask %s gw %s; restarting\n",
+                       ip.toString().c_str(), mask.toString().c_str(), gw.toString().c_str());
+            out.flush();
+            delay(300);
+            ESP.restart();
+        }
+        // Credentials are only accepted on the USB serial port so they never cross the network.
+        if (arg && &out != &Serial) {
+            out.println("ERROR wifi SSID/password/clear are only accepted on the USB serial port");
+            return;
+        }
+        if (arg && !strcmp(arg, "clear") && !arg2 && !extra) {
             clearWifi();
             out.println("OK Wi-Fi settings cleared; restarting");
             out.flush();
             delay(300);
             ESP.restart();
-        } else if (arg) {
+        } else if (arg && !extra) {
             if (strlen(arg) > 32 || (arg2 && strlen(arg2) > 63)) {
                 out.println("ERROR SSID up to 32 and password up to 63 characters, no spaces");
                 return;
@@ -692,7 +1016,20 @@ static void handleLine(char* line, Print& out) {
             delay(300);
             ESP.restart();
         }
-        out.printf("Wi-Fi SSID %s\n", wifiSsid.length() ? wifiSsid.c_str() : "(not set): use 'wifi SSID PASSWORD' on USB serial");
+        int8_t qdbm = 0;
+        const bool havePwr = (esp_wifi_get_max_tx_power(&qdbm) == ESP_OK);
+        out.printf("Wi-Fi SSID: %s; BSSID: %s (%s); RSSI: %d dBm; IP (%s): %s\n",
+                   wifiSsid.length() ? wifiSsid.c_str() : "(not set)",
+                   WiFi.status() == WL_CONNECTED ? WiFi.BSSIDstr().c_str() : "none",
+                   wifiBssidPinned ? "pinned" : "auto",
+                   WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
+                   wifiStaticIp ? "static" : "DHCP",
+                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "none");
+        if (havePwr) {
+            out.printf("Wi-Fi max TX power: %d.%02d dBm (%s; raw=%d quarter-dBm).\n",
+                       qdbm / 4, (qdbm % 4) * 25,
+                       wifiTxPowerAuto ? "auto" : "manual, saved", qdbm);
+        }
         return;
     } else if (!strcmp(command, "tci") && !extra) {
         if (arg) {
@@ -731,13 +1068,18 @@ static void handleLine(char* line, Print& out) {
         else if (!strcmp(arg, "fail")) accepted = sim.finishTune(false);
     } else if (!strcmp(command, "amp") && !extra) {
 #if GPA100_BLE_ENABLED
-        if (arg && !strcmp(arg, "scan") && !arg2) {
-            out.println("scanning 8 s...");
-            gpa100ble::requestScan(8);
-            // The BLE task scans between connection attempts, which can take several seconds.
-            for (int i = 0; i < 300 && gpa100ble::scanning(); i++) delay(100);
-            if (gpa100ble::scanning()) out.println("ERROR scan still running; try amp scan again shortly");
+        if (arg && !strcmp(arg, "scan") && arg2 && !strcmp(arg2, "list")) {
+            if (gpa100ble::scanning()) out.println("BLE scan still in progress; try 'amp scan list' in a few seconds");
             else gpa100ble::printScan(out);
+            return;
+        }
+        if (arg && !strcmp(arg, "scan") && !arg2) {
+            if (gpa100ble::scanning()) {
+                out.println("BLE scan already in progress; run 'amp scan list' when done");
+                return;
+            }
+            gpa100ble::requestScan(8);
+            out.println("OK BLE scan started (8 s, non-blocking); run 'amp scan list' when complete");
             return;
         }
         if (arg && !strcmp(arg, "addr") && arg2) {
@@ -860,14 +1202,10 @@ static void handleLine(char* line, Print& out) {
         accepted = sim.resetFault();
     } else if (!arg && !strcmp(command, "ledtest")) {
 #if LEDS_ENABLED
-        // Lights one LED at a time to map GPIOs to physical positions.
-        for (size_t i = 0; i < LED_COUNT; ++i) {
-            for (size_t j = 0; j < LED_COUNT; ++j) ledcWrite(j, j == i ? ledDuty : 0);
-            out.printf("LED %u GPIO %u\n", static_cast<unsigned>(i + 1), LED_PINS[i]);
-            delay(1500);
-        }
-        updateLeds();
-        out.println("OK ledtest done");
+        ledTestActive = true;
+        ledTestIndex = 0;
+        ledTestNextMs = 0;
+        out.println("OK ledtest started (non-blocking)");
 #else
         out.println("ERROR no status LEDs in this build");
 #endif
@@ -949,6 +1287,23 @@ static void updateLeds() {
     statusdisplay::update(info);
 #endif
 #if LEDS_ENABLED
+    if (ledTestActive) {
+        const uint32_t nowMs = millis();
+        if (ledTestNextMs == 0 || static_cast<int32_t>(nowMs - ledTestNextMs) >= 0) {
+            if (ledTestIndex >= LED_COUNT) {
+                ledTestActive = false;
+                Serial.println("OK ledtest done");
+            } else {
+                for (size_t j = 0; j < LED_COUNT; ++j) ledcWrite(j, j == ledTestIndex ? ledDuty : 0);
+                Serial.printf("LED %u GPIO %u\n", static_cast<unsigned>(ledTestIndex + 1), LED_PINS[ledTestIndex]);
+                ++ledTestIndex;
+                ledTestNextMs = nowMs + 1500;
+                return;
+            }
+        } else {
+            return;
+        }
+    }
     // With the tuner hardware enabled the 10G LED mirrors the tuner's 1.5 SWR LED line.
 #if TUNER_HW_ENABLED
     const bool tunerSwrLed = tuneEnabled ? tunerLedOn(TUNER_PIN_SWR_LED) : sim.rfPresent();
@@ -1146,6 +1501,7 @@ button:hover{background:#e2e2e2}
 <h2>Console Command</h2>
 <div class="row">
   <button type="button" onclick="run('status')">Status</button>
+  <button type="button" onclick="run('wifi')">Wi-Fi</button>
   <button type="button" onclick="run('tci')">TCI</button>
   <button type="button" onclick="run('amp')">Amp</button>
   <button type="button" onclick="run('antenna')">Antenna</button>
@@ -1340,6 +1696,14 @@ const G=[
 ['TCI server',[
  ['Show','tci','Current TCI target'],
  ['Set','tci {} {}','Host and port, saved to flash',['host','port']]]],
+['Wi-Fi',[
+ ['Status','wifi','Show SSID, BSSID, RSSI, IP mode, and TX power'],
+ ['TX power dBm','wifi txpower {}','Pin/save max Wi-Fi TX power (2-20 dBm)',['2-20']],
+ ['TX power auto','wifi txpower auto','Enable automatic backoff (20->14->11->8 dBm)'],
+ ['Pin BSSID','wifi bssid {}','Pin/save AP BSSID (aa:bb:cc:dd:ee:ff), restarts',['aa:bb:cc:dd:ee:ff']],
+ ['BSSID auto','wifi bssid auto','Clear pinned BSSID, restarts'],
+ ['Static IP','wifi ip {}','Set/save static IPv4 (inherits mask/gw), restarts',['192.168.x.y']],
+ ['DHCP','wifi ip dhcp','Switch back to DHCP, restarts']]],
 ['GPA-100 amplifier',[
  ['Status','amp','Link status, PTT delay statistics and poll counters'],
  ['Reset delay stats','amp ptt reset','Clear the PTT delay statistics'],
@@ -1348,7 +1712,8 @@ const G=[
  ['PTT VHF only','amp pttmode vhf','Send BLE CI-V PTT only at or above 50 MHz; GPIO PTT is not affected (saved)'],
  ['PTT HF only','amp pttmode hf','DEFAULT. Send BLE CI-V PTT only below 50 MHz; GPIO PTT is not affected (saved)'],
  ['Send frequency','amp freq {}','Test frequency in Hz',['Hz']],
- ['Scan BLE','amp scan','Scan 8 s for BLE devices and list them numbered (page waits; * = looks like a GPA-100)'],
+ ['Scan BLE','amp scan','Start 8 s non-blocking BLE scan; then click Scan results'],
+ ['Scan results','amp scan list','Show numbered BLE devices from the last scan (* = looks like a GPA-100)'],
  ['Show amp address','amp addr','Current BLE address the bridge connects to'],
  ['Select amp','amp addr {}','Number from the last scan, or an address AA:BB:CC:DD:EE:FF; saved, reconnects',['number or address']],
  ['Probe','amp probe','Send read-only CI-V queries; replies appear in the serial log'],
@@ -1434,6 +1799,10 @@ static bool webAuthorized() {
                  "Web UI locked: set username and password on the USB serial console using 'web auth USER PASSWORD'.\n");
         return false;
     }
+    if (authRateLimited()) {
+        web.send(429, "text/plain", "Too many failed login attempts; wait 1 second and retry.\n");
+        return false;
+    }
     const String hdr = web.header("Authorization");
     if (hdr.startsWith("Basic ")) {
         uint8_t decoded[120] = {};
@@ -1453,7 +1822,7 @@ static bool webAuthorized() {
         }
         memset(decoded, 0, sizeof(decoded));
     }
-    delay(1000);  // slows password guessing
+    setAuthCooldown();  // non-blocking rate limit so TCI loop is never stalled
     web.requestAuthentication(BASIC_AUTH, "TCI-BLE-CI-V-Bridge");
     return false;
 }
@@ -1550,7 +1919,11 @@ void setup() {
     showStatus(Serial);
 
     tci.setStatusChangeCallback([](TCIClient::Status status) {
-        if (status != TCIClient::Status::Connected) {
+        static bool tciEverConnected = false;
+        if (status == TCIClient::Status::Connected) {
+            tciEverConnected = true;
+        } else {
+            if (tciEverConnected) ++wifiLinkIssues;
             txFreqSeen = false;
             setAntennaFrequency(0);
             setAntennaPtt(false);
@@ -1650,13 +2023,30 @@ void setup() {
                           static_cast<int>(WiFi.channel(i)), static_cast<int>(WiFi.RSSI(i)));
         WiFi.scanDelete();
         WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
-            Serial.printf("Wi-Fi disconnect reason=%u\n", info.wifi_sta_disconnected.reason);
+            ++wifiLinkIssues;
+            if (logWarnEnabled()) {
+                Serial.printf("Wi-Fi disconnect reason=%u\n", info.wifi_sta_disconnected.reason);
+            }
         }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
         WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
         WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
         WiFi.setAutoReconnect(true);
-        WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
-        WiFi.setTxPower(WIFI_POWER_8_5dBm);
+        if (wifiStaticIp) {
+            WiFi.config(wifiIpAddr, wifiGwAddr, wifiMaskAddr);
+            Serial.printf("Wi-Fi static IP %s mask %s gw %s\n",
+                          wifiIpAddr.toString().c_str(), wifiMaskAddr.toString().c_str(),
+                          wifiGwAddr.toString().c_str());
+        }
+        if (wifiBssidPinned) {
+            Serial.printf("Wi-Fi pinning BSSID %02x:%02x:%02x:%02x:%02x:%02x\n",
+                          wifiBssid[0], wifiBssid[1], wifiBssid[2],
+                          wifiBssid[3], wifiBssid[4], wifiBssid[5]);
+            WiFi.begin(wifiSsid.c_str(), wifiPass.c_str(), 0, wifiBssid);
+        } else {
+            WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+        }
+        WiFi.setSleep(false);  // disable modem sleep for low-jitter TCI PTT latency
+        applyInitialWifiTxPower();
         Serial.println("Wi-Fi connecting");
     } else {
         Serial.println("Wi-Fi not configured: use 'wifi SSID PASSWORD' on the USB serial port");
@@ -1694,6 +2084,11 @@ void loop() {
                           static_cast<int>(WiFi.status()));
         }
     }
+    static uint32_t lastTxPowerCheck = 0;
+    if (connected && millis() - lastTxPowerCheck >= 10000) {
+        lastTxPowerCheck = millis();
+        maybeAdjustWifiTxPower();
+    }
     tci.loop();
 #if GPA100_BLE_ENABLED
     gpa100ble::loop();
@@ -1718,5 +2113,5 @@ void loop() {
     if (client && client.connected()) readLines(client, client, clientLine);
 #endif
     updateLeds();
-    delay(5);
+    delay(1);
 }

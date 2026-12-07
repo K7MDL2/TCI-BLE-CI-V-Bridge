@@ -198,6 +198,9 @@ void TCIClient::webSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
             break;
 
         case WStype_ERROR:
+            Serial.println("TCI WebSocket error; resetting link");
+            wsClient.disconnect();
+            changeStatus(connectionActive ? Status::Connecting : Status::Disconnected);
             break;
 
         case WStype_PING:
@@ -343,9 +346,9 @@ void TCIClient::configureWebSocket() {
         }
     });
 
-    // Enable automatic reconnection every 5 seconds
+    // Enable automatic reconnection every 5 seconds and ~9 s dead-link detection
     wsClient.setReconnectInterval(5000);
-    wsClient.enableHeartbeat(15000, 3000, 2);
+    wsClient.enableHeartbeat(5000, 2000, 2);
     configured = true;
 }
 
