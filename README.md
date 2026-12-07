@@ -148,9 +148,9 @@ keep periodic logs from scrolling menus off screen.
 | `web auth USER PASSWORD` | Set initial Web UI/TCP username and password or reset password (USB serial only; stored as salted SHA-256 hash) |
 | `web clear` | Erase stored Web UI/TCP login credentials and lock web access (USB serial only) |
 | `tci [HOST PORT]` | Show or set the TCI server (saved to flash; typical ports: SDRoxide/deskHPSDR `40005`, Thetis `40002`, DigiBridge `50001`) |
-| `wifi [set SSID PASSWORD \| clear]` | Show Wi-Fi SSID/BSSID/RSSI/IP/TX power, or save/clear credentials (USB serial only; no spaces; restarts) |
-| `wifi bssid <mac\|auto>` | Pin and save a specific AP BSSID (`aa:bb:cc:dd:ee:ff`) or return to `auto` (restarts) |
-| `wifi ip <ip> [mask] [gw] \| dhcp` | Set and save a static IPv4 address (omitted mask/gw inherit current values) or switch to DHCP (restarts) |
+| `wifi [set SSID PASSWORD \| clear]` | Show Wi-Fi SSID/BSSID/RSSI/IP/TX power, or save/clear credentials (USB serial only; reconnects live without rebooting) |
+| `wifi bssid <mac\|auto>` | Pin and save a specific AP BSSID (`aa:bb:cc:dd:ee:ff`) or return to `auto` (reconnects live) |
+| `wifi ip <ip> [mask] [gw] \| dhcp` | Set and save a static IPv4 address (omitted mask/gw inherit current values) or switch to DHCP (reconnects live) |
 | `wifi txpower <2-20\|auto>` | Pin and save max Wi-Fi TX power in dBm, or enable automatic close-range backoff (`20 -> 14 -> 11 -> 8 dBm`, saves settled level) |
 | `amp` | GPA-100 link status, PTT delay statistics, and poll counters |
 | `amp ptt reset` | Clear the PTT delay statistics |

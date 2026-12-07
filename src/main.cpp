@@ -336,6 +336,59 @@ static void clearWifiStaticIp() {
     wifiStaticIp = false;
 }
 
+static void startWifiConnection(bool scanOnBoot) {
+    tci.disconnect();
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect(false, true);
+    if (!wifiSsid.length()) {
+        Serial.println("Wi-Fi not configured: use 'wifi set SSID PASSWORD' on the USB serial port");
+        return;
+    }
+    if (scanOnBoot) {
+        delay(100);
+        const int found = WiFi.scanNetworks();
+        Serial.printf("Wi-Fi scan found %d networks\n", found);
+        for (int i = 0; i < found; ++i)
+            Serial.printf("  scan: \"%s\" ch%d rssi=%d\n", WiFi.SSID(i).c_str(),
+                          static_cast<int>(WiFi.channel(i)), static_cast<int>(WiFi.RSSI(i)));
+        WiFi.scanDelete();
+    }
+    static bool eventRegistered = false;
+    if (!eventRegistered) {
+        eventRegistered = true;
+        WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+            ++wifiLinkIssues;
+            if (logWarnEnabled()) {
+                Serial.printf("Wi-Fi disconnect reason=%u\n", info.wifi_sta_disconnected.reason);
+            }
+        }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    }
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+    WiFi.setAutoReconnect(true);
+    if (wifiStaticIp) {
+        WiFi.config(wifiIpAddr, wifiGwAddr, wifiMaskAddr);
+        Serial.printf("Wi-Fi static IP %s mask %s gw %s\n",
+                      wifiIpAddr.toString().c_str(), wifiMaskAddr.toString().c_str(),
+                      wifiGwAddr.toString().c_str());
+    } else {
+        WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+    }
+    if (wifiBssidPinned) {
+        Serial.printf("Wi-Fi pinning BSSID %02x:%02x:%02x:%02x:%02x:%02x\n",
+                      wifiBssid[0], wifiBssid[1], wifiBssid[2],
+                      wifiBssid[3], wifiBssid[4], wifiBssid[5]);
+        WiFi.begin(wifiSsid.c_str(), wifiPass.c_str(), 0, wifiBssid);
+    } else {
+        WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+    }
+#if !GPA100_BLE_ENABLED
+    WiFi.setSleep(false);  // disable modem sleep when BLE is off
+#endif
+    applyInitialWifiTxPower();
+    Serial.println("Wi-Fi connecting");
+}
+
 static uint32_t authCooldownUntilMs = 0;
 static bool authRateLimited() {
     return authCooldownUntilMs != 0 && static_cast<int32_t>(millis() - authCooldownUntilMs) < 0;
@@ -928,10 +981,9 @@ static void handleLine(char* line, Print& out) {
         if (arg && !strcmp(arg, "bssid") && arg2 && !extra) {
             if (!strcmp(arg2, "auto")) {
                 clearWifiBssid();
-                out.println("OK Wi-Fi BSSID set to auto (saved); restarting");
-                out.flush();
-                delay(300);
-                ESP.restart();
+                out.println("OK Wi-Fi BSSID set to auto (saved); reconnecting");
+                startWifiConnection(false);
+                return;
             }
             uint8_t bssid[6] = {};
             if (!parseMacAddr(arg2, bssid)) {
@@ -942,19 +994,17 @@ static void handleLine(char* line, Print& out) {
                 out.println("ERROR could not save BSSID to flash");
                 return;
             }
-            out.printf("OK Wi-Fi BSSID pinned to %02x:%02x:%02x:%02x:%02x:%02x (saved); restarting\n",
+            out.printf("OK Wi-Fi BSSID pinned to %02x:%02x:%02x:%02x:%02x:%02x (saved); reconnecting\n",
                        bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
-            out.flush();
-            delay(300);
-            ESP.restart();
+            startWifiConnection(false);
+            return;
         }
         if (arg && !strcmp(arg, "ip") && arg2) {
             if (!strcmp(arg2, "dhcp") && !extra) {
                 clearWifiStaticIp();
-                out.println("OK Wi-Fi IP set to DHCP (saved); restarting");
-                out.flush();
-                delay(300);
-                ESP.restart();
+                out.println("OK Wi-Fi IP set to DHCP (saved); reconnecting");
+                startWifiConnection(false);
+                return;
             }
             const char* gwArg = strtok_r(nullptr, " \t", &save);
             IPAddress ip, mask, gw;
@@ -985,11 +1035,10 @@ static void handleLine(char* line, Print& out) {
                 out.println("ERROR could not save static IP to flash");
                 return;
             }
-            out.printf("OK static IP saved: %s mask %s gw %s; restarting\n",
+            out.printf("OK static IP saved: %s mask %s gw %s; reconnecting\n",
                        ip.toString().c_str(), mask.toString().c_str(), gw.toString().c_str());
-            out.flush();
-            delay(300);
-            ESP.restart();
+            startWifiConnection(false);
+            return;
         }
         // Credentials are only accepted on the USB serial port so they never cross the network.
         if (arg && &out != &Serial) {
@@ -998,10 +1047,10 @@ static void handleLine(char* line, Print& out) {
         }
         if (arg && !strcmp(arg, "clear") && !arg2 && !extra) {
             clearWifi();
-            out.println("OK Wi-Fi settings cleared; restarting");
-            out.flush();
-            delay(300);
-            ESP.restart();
+            loadWifi();
+            out.println("OK Wi-Fi settings cleared");
+            startWifiConnection(false);
+            return;
         } else if (arg && !strcmp(arg, "set") && arg2) {
             const char* trailing = strtok_r(nullptr, " \t", &save);
             if (trailing) {
@@ -1019,10 +1068,11 @@ static void handleLine(char* line, Print& out) {
                 out.println("ERROR could not save to flash");
                 return;
             }
-            out.println("OK Wi-Fi credentials saved; restarting");
-            out.flush();
-            delay(300);
-            ESP.restart();
+            wifiSsid = newSsid;
+            wifiPass = newPass;
+            out.println("OK Wi-Fi credentials saved; reconnecting");
+            startWifiConnection(false);
+            return;
         } else if (arg) {
             out.println("ERROR unknown wifi subcommand; use: wifi | wifi set SSID PASSWORD | wifi clear | wifi txpower <2-20|auto> | wifi bssid <mac|auto> | wifi ip <ip|dhcp>");
             return;
@@ -1728,10 +1778,10 @@ const G=[
  ['Status','wifi','Show SSID, BSSID, RSSI, IP mode, and TX power'],
  ['TX power dBm','wifi txpower {}','Pin/save max Wi-Fi TX power (2-20 dBm)',['2-20']],
  ['TX power auto','wifi txpower auto','Enable automatic backoff (20->14->11->8 dBm)'],
- ['Pin BSSID','wifi bssid {}','Pin/save AP BSSID (aa:bb:cc:dd:ee:ff), restarts',['aa:bb:cc:dd:ee:ff']],
- ['BSSID auto','wifi bssid auto','Clear pinned BSSID, restarts'],
- ['Static IP','wifi ip {}','Set/save static IPv4 (inherits mask/gw), restarts',['192.168.x.y']],
- ['DHCP','wifi ip dhcp','Switch back to DHCP, restarts']]],
+ ['Pin BSSID','wifi bssid {}','Pin/save AP BSSID (aa:bb:cc:dd:ee:ff), reconnects live',['aa:bb:cc:dd:ee:ff']],
+ ['BSSID auto','wifi bssid auto','Clear pinned BSSID, reconnects live'],
+ ['Static IP','wifi ip {}','Set/save static IPv4 (inherits mask/gw), reconnects live',['192.168.x.y']],
+ ['DHCP','wifi ip dhcp','Switch back to DHCP, reconnects live']]],
 ['GPA-100 amplifier',[
  ['Status','amp','Link status, PTT delay statistics and poll counters'],
  ['Reset delay stats','amp ptt reset','Clear the PTT delay statistics'],
@@ -1856,6 +1906,9 @@ static bool webAuthorized() {
 }
 
 static void webBegin() {
+    static bool webStarted = false;
+    if (webStarted) return;
+    webStarted = true;
     static const char* kAuthHeaders[] = {"Authorization"};
     web.collectHeaders(kAuthHeaders, 1);
     web.on("/", HTTP_GET, [] {
@@ -2040,47 +2093,7 @@ void setup() {
         if (frequencyHz) gpa100ble::setFrequency(frequencyHz);
 #endif
     });
-    if (wifiSsid.length()) {
-        WiFi.mode(WIFI_STA);
-        WiFi.disconnect();
-        delay(100);
-        const int found = WiFi.scanNetworks();
-        Serial.printf("Wi-Fi scan found %d networks\n", found);
-        for (int i = 0; i < found; ++i)
-            Serial.printf("  scan: \"%s\" ch%d rssi=%d\n", WiFi.SSID(i).c_str(),
-                          static_cast<int>(WiFi.channel(i)), static_cast<int>(WiFi.RSSI(i)));
-        WiFi.scanDelete();
-        WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
-            ++wifiLinkIssues;
-            if (logWarnEnabled()) {
-                Serial.printf("Wi-Fi disconnect reason=%u\n", info.wifi_sta_disconnected.reason);
-            }
-        }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-        WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
-        WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
-        WiFi.setAutoReconnect(true);
-        if (wifiStaticIp) {
-            WiFi.config(wifiIpAddr, wifiGwAddr, wifiMaskAddr);
-            Serial.printf("Wi-Fi static IP %s mask %s gw %s\n",
-                          wifiIpAddr.toString().c_str(), wifiMaskAddr.toString().c_str(),
-                          wifiGwAddr.toString().c_str());
-        }
-        if (wifiBssidPinned) {
-            Serial.printf("Wi-Fi pinning BSSID %02x:%02x:%02x:%02x:%02x:%02x\n",
-                          wifiBssid[0], wifiBssid[1], wifiBssid[2],
-                          wifiBssid[3], wifiBssid[4], wifiBssid[5]);
-            WiFi.begin(wifiSsid.c_str(), wifiPass.c_str(), 0, wifiBssid);
-        } else {
-            WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
-        }
-#if !GPA100_BLE_ENABLED
-        WiFi.setSleep(false);  // disable modem sleep when BLE is off
-#endif
-        applyInitialWifiTxPower();
-        Serial.println("Wi-Fi connecting");
-    } else {
-        Serial.println("Wi-Fi not configured: use 'wifi set SSID PASSWORD' on the USB serial port");
-    }
+    startWifiConnection(true);
     Serial.print("> ");
 }
 
