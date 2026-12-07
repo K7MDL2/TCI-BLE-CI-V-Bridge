@@ -2045,7 +2045,9 @@ void setup() {
         } else {
             WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
         }
-        WiFi.setSleep(false);  // disable modem sleep for low-jitter TCI PTT latency
+#if !GPA100_BLE_ENABLED
+        WiFi.setSleep(false);  // disable modem sleep when BLE is off
+#endif
         applyInitialWifiTxPower();
         Serial.println("Wi-Fi connecting");
     } else {
