@@ -1226,6 +1226,20 @@ static void handleLine(char* line, Print& out) {
     showStatus(out);
 }
 
+static bool inSecretArg(const char* data, size_t len) {
+    auto countSpaces = [](const char* s, size_t n) {
+        size_t spaces = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (s[i] == ' ') ++spaces;
+        }
+        return spaces;
+    };
+    if (len >= 6 && !strncmp(data, "login ", 6)) return true;
+    if (len >= 9 && !strncmp(data, "wifi set ", 9) && countSpaces(data, len) >= 3) return true;
+    if (len >= 9 && !strncmp(data, "web auth ", 9) && countSpaces(data, len) >= 3) return true;
+    return false;
+}
+
 static void readLines(Stream& input, Print& output, LineBuffer& line) {
     const bool isSerial = (&output == &Serial);
     static bool skipLf = false;
@@ -1248,18 +1262,21 @@ static void readLines(Stream& input, Print& output, LineBuffer& line) {
                 line.data[line.length] = '\0';
                 handleLine(line.data, output);
             }
+            memset(line.data, 0, sizeof(line.data));
             line.length = 0;
             line.overflow = false;
             if (isSerial) output.print("> ");
         } else if ((c == '\b' || c == 127) && isSerial) {
             if (line.length > 0) {
+                const bool wasSecret = inSecretArg(line.data, line.length - 1);
                 --line.length;
-                output.print("\b \b");
+                if (!wasSecret) output.print("\b \b");
             }
         } else if (c >= 32 && c <= 126 && !line.overflow) {
             if (line.length + 1 < sizeof(line.data)) {
+                const bool secret = inSecretArg(line.data, line.length);
                 line.data[line.length++] = c;
-                if (isSerial) output.write(static_cast<uint8_t>(c));
+                if (isSerial && !secret) output.write(static_cast<uint8_t>(c));
             } else {
                 line.overflow = true;
             }
