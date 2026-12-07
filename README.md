@@ -81,7 +81,7 @@ board that already runs this firmware while preserving saved flash settings.
 Connect over USB serial (`115200` baud) and run:
 
 ```text
-wifi SSID PASSWORD
+wifi set SSID PASSWORD
 web auth USER PASSWORD
 tci HOST PORT
 amp scan
@@ -148,7 +148,7 @@ keep periodic logs from scrolling menus off screen.
 | `web auth USER PASSWORD` | Set initial Web UI/TCP username and password or reset password (USB serial only; stored as salted SHA-256 hash) |
 | `web clear` | Erase stored Web UI/TCP login credentials and lock web access (USB serial only) |
 | `tci [HOST PORT]` | Show or set the TCI server (saved to flash; typical ports: SDRoxide/deskHPSDR `40005`, Thetis `40002`, DigiBridge `50001`) |
-| `wifi [SSID PASSWORD \| clear]` | Show Wi-Fi SSID/BSSID/RSSI/IP/TX power, or save/clear credentials (USB serial only; no spaces; restarts) |
+| `wifi [set SSID PASSWORD \| clear]` | Show Wi-Fi SSID/BSSID/RSSI/IP/TX power, or save/clear credentials (USB serial only; no spaces; restarts) |
 | `wifi bssid <mac\|auto>` | Pin and save a specific AP BSSID (`aa:bb:cc:dd:ee:ff`) or return to `auto` (restarts) |
 | `wifi ip <ip> [mask] [gw] \| dhcp` | Set and save a static IPv4 address (omitted mask/gw inherit current values) or switch to DHCP (restarts) |
 | `wifi txpower <2-20\|auto>` | Pin and save max Wi-Fi TX power in dBm, or enable automatic close-range backoff (`20 -> 14 -> 11 -> 8 dBm`, saves settled level) |
@@ -334,7 +334,7 @@ overrides `-D` build flags):
 
 | Define | Meaning |
 | --- | --- |
-| `SIM_WIFI_SSID` / `SIM_WIFI_PASSWORD` | Leave blank (default). Provision Wi-Fi via USB serial `wifi SSID PASSWORD` |
+| `SIM_WIFI_SSID` / `SIM_WIFI_PASSWORD` | Leave blank (default). Provision Wi-Fi via USB serial `wifi set SSID PASSWORD` |
 | `SIM_TCP_ENABLED` / `SIM_TCP_PORT` | `1` for raw TCP console (default port `7373`, login protected) |
 | `WEB_ENABLED` / `WEB_PORT` | `1` for HTTP web UI (default port `80`, HTTP Basic Auth protected) |
 | `GPA100_BLE_ENABLED` / `GPA100_BLE_ADDR` | Enable GPA-100 BLE client and default target address |

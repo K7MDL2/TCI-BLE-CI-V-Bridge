@@ -851,7 +851,7 @@ static void handleLine(char* line, Print& out) {
             "  log [off|error|warn|tci|info]\n"
             "                              Show or set log output (current: %s)\n"
             "  tci [HOST PORT]             Show or set/save TCI server target\n"
-            "  wifi [SSID PASS|clear]      Show or set/clear Wi-Fi (USB serial only)\n"
+            "  wifi [set SSID PASS|clear]  Show or set/clear Wi-Fi (USB serial only)\n"
             "  wifi bssid <mac|auto>       Pin/save AP BSSID or auto\n"
             "  wifi ip <ip> [mask] [gw]    Set/save static IPv4 (or 'wifi ip dhcp')\n"
             "  wifi txpower <2-20|auto>    Pin/save TX power (dBm) or enable auto backoff\n"
@@ -901,7 +901,7 @@ static void handleLine(char* line, Print& out) {
                 out.printf("LED dim level %u (0-255)\n", ledDuty);
         return;
     } else if (!strcmp(command, "wifi")) {
-        if (arg && !strcmp(arg, "txpower") && arg2 && !extra) {
+        if (arg && (!strcmp(arg, "txpower") || !strcmp(arg, "tx")) && arg2 && !extra) {
             if (!strcmp(arg2, "auto")) {
                 resetWifiAutoTxPower();
                 out.println("Wi-Fi TX power set to auto (starting at 20.00 dBm; steps 20->14->11->8 dBm).");
@@ -1002,19 +1002,30 @@ static void handleLine(char* line, Print& out) {
             out.flush();
             delay(300);
             ESP.restart();
-        } else if (arg && !extra) {
-            if (strlen(arg) > 32 || (arg2 && strlen(arg2) > 63)) {
-                out.println("ERROR SSID up to 32 and password up to 63 characters, no spaces");
+        } else if (arg && !strcmp(arg, "set") && arg2) {
+            const char* trailing = strtok_r(nullptr, " \t", &save);
+            if (trailing) {
+                out.println("ERROR usage: wifi set SSID [PASSWORD] (no spaces)");
                 return;
             }
-            if (!saveWifi(arg, arg2 ? arg2 : "")) {
+            const char* newSsid = arg2;
+            const char* newPass = extra ? extra : "";
+            if (strlen(newSsid) > 32 || strlen(newPass) > 63 ||
+                (strlen(newPass) > 0 && strlen(newPass) < 8)) {
+                out.println("ERROR SSID 1-32 chars and WPA2 password 8-63 chars (or omit for open network)");
+                return;
+            }
+            if (!saveWifi(newSsid, newPass)) {
                 out.println("ERROR could not save to flash");
                 return;
             }
-            out.println("OK saved; restarting");
+            out.println("OK Wi-Fi credentials saved; restarting");
             out.flush();
             delay(300);
             ESP.restart();
+        } else if (arg) {
+            out.println("ERROR unknown wifi subcommand; use: wifi | wifi set SSID PASSWORD | wifi clear | wifi txpower <2-20|auto> | wifi bssid <mac|auto> | wifi ip <ip|dhcp>");
+            return;
         }
         int8_t qdbm = 0;
         const bool havePwr = (esp_wifi_get_max_tx_power(&qdbm) == ESP_OK);
@@ -2051,7 +2062,7 @@ void setup() {
         applyInitialWifiTxPower();
         Serial.println("Wi-Fi connecting");
     } else {
-        Serial.println("Wi-Fi not configured: use 'wifi SSID PASSWORD' on the USB serial port");
+        Serial.println("Wi-Fi not configured: use 'wifi set SSID PASSWORD' on the USB serial port");
     }
     Serial.print("> ");
 }
