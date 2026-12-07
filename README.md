@@ -124,7 +124,6 @@ and open `http://<board IP>/` in a browser on your LAN. The UI provides:
 - **Antenna Switch (`/antenna`)**: Interactive band table and per-line GPIO
   polarity editor.
 
-<img width="1035" height="653" alt="Web UI status page" src="https://github.com/user-attachments/assets/4d0982a2-6504-464a-baea-af28721104d7" />
 
 <img width="1035" height="653" alt="Web UI status view" src="https://github.com/user-attachments/assets/6fe2a9c7-5d97-4ae8-b4cd-f1fedb8e1d91" />
 
