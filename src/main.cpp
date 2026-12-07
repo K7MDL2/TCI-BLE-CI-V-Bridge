@@ -2,6 +2,10 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_log.h>
+#include <esp_random.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/sha256.h>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -116,22 +120,130 @@ static void clearWifi() {
     prefs.end();
 }
 
-// Password for the web page (user "admin") and the TCP console. Stored in flash.
-static const char kDefaultPassword[] = "0000";
-static String password = kDefaultPassword;
-static bool clientAuthed = false;  // TCP console session has logged in
+enum class LogPreset { Off, Error, Warn, Tci, Info };
+static LogPreset currentLogPreset = LogPreset::Info;
 
-static void loadPassword() {
-    prefs.begin("rt11", true);
-    password = prefs.getString("pwd", kDefaultPassword);
-    prefs.end();
+static const char* logPresetName(LogPreset p) {
+    switch (p) {
+    case LogPreset::Off:   return "off";
+    case LogPreset::Error: return "error";
+    case LogPreset::Warn:  return "warn";
+    case LogPreset::Tci:   return "tci";
+    case LogPreset::Info:
+    default:               return "info";
+    }
 }
 
-static bool savePassword() {
-    prefs.begin("rt11", false);
-    const bool ok = prefs.putString("pwd", password) > 0;
-    prefs.end();
+static void applyLogPreset(LogPreset p) {
+    currentLogPreset = p;
+    switch (p) {
+    case LogPreset::Off:   esp_log_level_set("*", ESP_LOG_NONE); break;
+    case LogPreset::Error: esp_log_level_set("*", ESP_LOG_ERROR); break;
+    case LogPreset::Warn:  esp_log_level_set("*", ESP_LOG_WARN); break;
+    case LogPreset::Tci:   esp_log_level_set("*", ESP_LOG_WARN); break;
+    case LogPreset::Info:  esp_log_level_set("*", ESP_LOG_INFO); break;
+    }
+}
+
+static bool logInfoEnabled() { return currentLogPreset == LogPreset::Info; }
+static bool logTciEnabled() { return currentLogPreset == LogPreset::Info || currentLogPreset == LogPreset::Tci; }
+static bool logWarnEnabled() { return currentLogPreset != LogPreset::Off && currentLogPreset != LogPreset::Error; }
+
+// Login credentials for the web page and TCP console.
+// Stored as a random 16-byte salt + 1000-round SHA-256 hash in flash (never plaintext).
+// Initial setup and password resets are restricted to the USB serial console ('web auth').
+static constexpr size_t kAuthSaltLen = 16;
+static constexpr size_t kAuthHashLen = 32;
+static constexpr int kAuthHashRounds = 1000;
+struct WebAuthState {
+    bool configured = false;
+    char user[33] = {};
+    uint8_t salt[kAuthSaltLen] = {};
+    uint8_t hash[kAuthHashLen] = {};
+};
+static WebAuthState webAuth;
+static bool clientAuthed = false;  // TCP console session has logged in
+
+static void computePasswordHash(const uint8_t salt[kAuthSaltLen], const char* pass,
+                                uint8_t outHash[kAuthHashLen]) {
+    uint8_t digest[kAuthHashLen] = {};
+    mbedtls_sha256_context ctx;
+    mbedtls_sha256_init(&ctx);
+    mbedtls_sha256_starts(&ctx, 0);
+    mbedtls_sha256_update(&ctx, salt, kAuthSaltLen);
+    mbedtls_sha256_update(&ctx, reinterpret_cast<const uint8_t*>(pass), strlen(pass));
+    mbedtls_sha256_finish(&ctx, digest);
+    for (int round = 1; round < kAuthHashRounds; ++round) {
+        mbedtls_sha256_starts(&ctx, 0);
+        mbedtls_sha256_update(&ctx, digest, kAuthHashLen);
+        mbedtls_sha256_update(&ctx, salt, kAuthSaltLen);
+        mbedtls_sha256_finish(&ctx, digest);
+    }
+    mbedtls_sha256_free(&ctx);
+    memcpy(outHash, digest, kAuthHashLen);
+    memset(digest, 0, sizeof(digest));
+}
+
+static bool constantTimeEq(const uint8_t* a, const uint8_t* b, size_t len) {
+    uint8_t diff = 0;
+    for (size_t i = 0; i < len; ++i) diff |= static_cast<uint8_t>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+static bool verifyPassword(const char* pass) {
+    if (!webAuth.configured || !pass) return false;
+    uint8_t candidate[kAuthHashLen] = {};
+    computePasswordHash(webAuth.salt, pass, candidate);
+    const bool ok = constantTimeEq(candidate, webAuth.hash, kAuthHashLen);
+    memset(candidate, 0, sizeof(candidate));
     return ok;
+}
+
+static void loadPassword() {
+    webAuth = {};
+    prefs.begin("rt11", true);
+    const String u = prefs.getString("wuser", "");
+    const size_t slen = prefs.getBytes("wsalt", webAuth.salt, kAuthSaltLen);
+    const size_t hlen = prefs.getBytes("whash", webAuth.hash, kAuthHashLen);
+    prefs.end();
+    if (u.length() > 0 && u.length() < sizeof(webAuth.user) &&
+        slen == kAuthSaltLen && hlen == kAuthHashLen) {
+        strlcpy(webAuth.user, u.c_str(), sizeof(webAuth.user));
+        webAuth.configured = true;
+    }
+}
+
+static bool saveWebAuth(const char* user, const char* pass) {
+    const size_t ulen = user ? strlen(user) : 0;
+    const size_t plen = pass ? strlen(pass) : 0;
+    if (ulen == 0 || ulen >= sizeof(webAuth.user) || strchr(user, ':') ||
+        plen < 6 || plen > 63) {
+        return false;
+    }
+    WebAuthState next{};
+    next.configured = true;
+    strlcpy(next.user, user, sizeof(next.user));
+    esp_fill_random(next.salt, kAuthSaltLen);
+    computePasswordHash(next.salt, pass, next.hash);
+    prefs.begin("rt11", false);
+    const bool ok = prefs.putString("wuser", next.user) > 0 &&
+                    prefs.putBytes("wsalt", next.salt, kAuthSaltLen) == kAuthSaltLen &&
+                    prefs.putBytes("whash", next.hash, kAuthHashLen) == kAuthHashLen;
+    prefs.remove("pwd");  // remove any legacy plaintext password
+    prefs.end();
+    if (ok) webAuth = next;
+    return ok;
+}
+
+static void clearWebAuth() {
+    prefs.begin("rt11", false);
+    prefs.remove("wuser");
+    prefs.remove("wsalt");
+    prefs.remove("whash");
+    prefs.remove("pwd");
+    prefs.end();
+    webAuth = {};
+    clientAuthed = false;
 }
 
 static void loadDim() {
@@ -446,7 +558,9 @@ static void handleLine(char* line, Print& out) {
     }
 #endif
     if (!strcmp(command, "login") && arg && !arg2) {
-        if (password == arg) {
+        if (!webAuth.configured) {
+            out.println("ERROR login not configured: run 'web auth USER PASSWORD' on USB serial console");
+        } else if (verifyPassword(arg)) {
             clientAuthed = true;
             out.println("OK logged in");
         } else {
@@ -454,33 +568,42 @@ static void handleLine(char* line, Print& out) {
             out.println("ERROR wrong password");
         }
         return;
-    } else if (!strcmp(command, "passwd")) {
-        if (arg && !strcmp(arg, "reset") && !arg2) {
-            // Recovery needs physical access: only accepted on the USB serial port.
-            if (&out != &Serial) {
-                out.println("ERROR passwd reset is only accepted on the USB serial port");
+    } else if (!strcmp(command, "web")) {
+        if (!arg) {
+            if (webAuth.configured) {
+                out.printf("Web UI login: configured (user: %s); set/reset via USB serial 'web auth USER PASSWORD'\n",
+                           webAuth.user);
+            } else {
+                out.println("Web UI login: NOT configured (locked — run 'web auth USER PASSWORD' on USB serial)");
+            }
+            return;
+        }
+        if (&out != &Serial) {
+            out.println("ERROR web auth/clear is only accepted on the USB serial console");
+            return;
+        }
+        if (!strcmp(arg, "clear") && !arg2) {
+            clearWebAuth();
+            out.println("OK web login cleared; Web UI is now locked until 'web auth USER PASSWORD' is run");
+            return;
+        }
+        if (!strcmp(arg, "auth") && arg2 && extra) {
+            const char* trailing = strtok_r(nullptr, " \t", &save);
+            if (trailing) {
+                out.println("ERROR usage: web auth USER PASSWORD (no spaces)");
                 return;
             }
-            password = kDefaultPassword;
-            out.println(savePassword() ? "OK password reset to default" : "ERROR could not save to flash");
+            if (saveWebAuth(arg2, extra)) {
+                out.printf("OK web login saved for user '%s' (salted SHA-256 hash in flash)\n", webAuth.user);
+            } else {
+                out.println("ERROR user must be 1-32 chars (no ':') and password 6-63 chars");
+            }
             return;
         }
-        if (!arg || !arg2 || extra) {
-            out.println("ERROR usage: passwd OLD NEW");
-            return;
-        }
-        if (password != arg) {
-            delay(1000);
-            out.println("ERROR wrong password");
-            return;
-        }
-        const size_t length = strlen(arg2);
-        if (length < 4 || length > 32) {
-            out.println("ERROR new password must be 4 to 32 characters, no spaces");
-            return;
-        }
-        password = arg2;
-        out.println(savePassword() ? "OK password changed" : "ERROR could not save to flash");
+        out.println("ERROR usage: web | web auth USER PASSWORD | web clear (USB serial only)");
+        return;
+    } else if (!strcmp(command, "passwd")) {
+        out.println("ERROR use 'web auth USER PASSWORD' on the USB serial console to set or reset login credentials");
         return;
     }
     if (!strcmp(command, "status") && !arg) {
@@ -489,8 +612,41 @@ static void handleLine(char* line, Print& out) {
     } else if (!strcmp(command, "antenna") && !arg) {
         showAntennaStatus(out);
         return;
-    } else if (!strcmp(command, "help") && !arg) {
-        out.println("SIM commands: status | antenna | power on/off | ptt on/off | rf FWD REV | tune | done ok/fail | reset | ledtest | tci [HOST PORT] | wifi [SSID PASSWORD | clear] (set on USB serial only) | dim [0-255] | tuner [enable|disable|tune|bypass|abort] | amp [freq HZ | pttmode off|on|vhf|hf | ptt reset | probe | civ HEX | debug on|off | scan | addr [NUMBER|AA:BB:CC:DD:EE:FF]] | passwd OLD NEW | passwd reset (USB serial only) | login PASSWORD (TCP)");
+    } else if ((!strcmp(command, "help") || !strcmp(command, "?")) && !arg) {
+        out.printf(
+            "--- TCI-BLE-CI-V-Bridge Console Help ---\n"
+            "  help | ?                    Show this help menu\n"
+            "  status                      Show simulator, LED, and system status\n"
+            "  log [off|error|warn|tci|info]\n"
+            "                              Show or set log output (current: %s)\n"
+            "  tci [HOST PORT]             Show or set/save TCI server target\n"
+            "  wifi [SSID PASSWORD|clear]  Show or set/clear Wi-Fi (USB serial only)\n"
+            "  web [auth USER PASS|clear]  Show or set/clear Web UI login (USB serial only)\n"
+            "  amp [status|scan|addr|pttmode|freq|probe|civ|debug|ptt reset]\n"
+            "                              GPA-100 BLE amplifier control\n"
+            "  antenna                     Show frequency-to-antenna output selection\n"
+            "  tuner [enable|disable|tune|bypass|abort]\n"
+            "  dim [0-255]                 Show or set LED / LCD backlight brightness\n"
+            "  power|ptt|rf|tune|done|reset|ledtest  Simulator & bench controls\n"
+            "Tip: run 'log off' or 'log error' to keep menus from scrolling off screen.\n",
+            logPresetName(currentLogPreset));
+        return;
+    } else if (!strcmp(command, "log") && !arg2) {
+        if (!arg) {
+            out.printf("Log level: %s (options: off | error | warn | tci | info).\n",
+                       logPresetName(currentLogPreset));
+            return;
+        }
+        if (!strcmp(arg, "off")) applyLogPreset(LogPreset::Off);
+        else if (!strcmp(arg, "error")) applyLogPreset(LogPreset::Error);
+        else if (!strcmp(arg, "warn")) applyLogPreset(LogPreset::Warn);
+        else if (!strcmp(arg, "tci")) applyLogPreset(LogPreset::Tci);
+        else if (!strcmp(arg, "info")) applyLogPreset(LogPreset::Info);
+        else {
+            out.printf("Invalid log level '%s'. Use: log [off|error|warn|tci|info]\n", arg);
+            return;
+        }
+        out.printf("Log level set to %s.\n", logPresetName(currentLogPreset));
         return;
             } else if (!strcmp(command, "dim") && !arg2) {
                 if (arg) {
@@ -722,19 +878,42 @@ static void handleLine(char* line, Print& out) {
 }
 
 static void readLines(Stream& input, Print& output, LineBuffer& line) {
+    const bool isSerial = (&output == &Serial);
+    static bool skipLf = false;
     while (input.available()) {
         const char c = static_cast<char>(input.read());
-        if (c == '\n') {
-            if (line.overflow) output.println("ERROR line too long");
-            else {
+        if (isSerial && skipLf) {
+            skipLf = false;
+            if (c == '\n') continue;
+        }
+        if (c == '\r' || c == '\n') {
+            if (isSerial) {
+                skipLf = (c == '\r');
+                output.print("\n");
+            } else if (c == '\r') {
+                continue;
+            }
+            if (line.overflow) {
+                output.println("ERROR line too long");
+            } else if (line.length > 0) {
                 line.data[line.length] = '\0';
                 handleLine(line.data, output);
             }
             line.length = 0;
             line.overflow = false;
-        } else if (c != '\r' && !line.overflow) {
-            if (line.length + 1 < sizeof(line.data)) line.data[line.length++] = c;
-            else line.overflow = true;
+            if (isSerial) output.print("> ");
+        } else if ((c == '\b' || c == 127) && isSerial) {
+            if (line.length > 0) {
+                --line.length;
+                output.print("\b \b");
+            }
+        } else if (c >= 32 && c <= 126 && !line.overflow) {
+            if (line.length + 1 < sizeof(line.data)) {
+                line.data[line.length++] = c;
+                if (isSerial) output.write(static_cast<uint8_t>(c));
+            } else {
+                line.overflow = true;
+            }
         }
     }
 }
@@ -933,44 +1112,114 @@ static bool parseAntennaConfigBody(const String& body, antenna_switch::Config& c
 }
 
 static const char kWebPage[] PROGMEM = R"html(<!doctype html>
-<meta name=viewport content="width=device-width,initial-scale=1">
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TCI-BLE-CI-V-Bridge</title>
-<style>body{font-family:sans-serif;max-width:50em;margin:1em auto;padding:0 1em}
-pre{background:#eee;padding:.5em;white-space:pre-wrap}input{width:70%}</style>
+<style>
+body{font-family:system-ui,sans-serif;max-width:56em;margin:1em auto;padding:0 1em;color:#1b1f23;background:#fafafa}
+h1{margin:.2em 0 .1em}
+h2{margin:1.1em 0 .4em;font-size:1.1em;border-bottom:1px solid #ddd;padding-bottom:.2em}
+.note{color:#555;font-size:.9em;margin:.2em 0 .8em}
+.nav{display:flex;gap:.5em;flex-wrap:wrap;margin:.6em 0 1em}
+.nav a{text-decoration:none;padding:.35em .75em;border:1px solid #bbb;border-radius:4px;background:#fff;color:#1b1f23;font-size:.9em}
+.nav a:hover{background:#e8e8e8}
+.nav a.active{background:#1b1f23;color:#fff;border-color:#1b1f23}
+pre{background:#111;color:#e6edf3;padding:.75em;border-radius:6px;white-space:pre-wrap;overflow-x:auto;font-size:.9em}
+.row{display:flex;gap:.4em;flex-wrap:wrap;align-items:center;margin:.4em 0}
+input{padding:.35em .5em;border:1px solid #bbb;border-radius:4px;flex:1;min-width:14em}
+button{padding:.38em .7em;border:1px solid #888;border-radius:4px;background:#f0f0f0;cursor:pointer}
+button:hover{background:#e2e2e2}
+</style>
+</head>
+<body>
 <h1>TCI-BLE-CI-V-Bridge</h1>
-<p><a href="/control">Controls (all commands)</a> | <a href="/antenna">Antenna switch settings</a></p>
-<h2>Status</h2><pre id=s>...</pre>
-<h2>Command</h2>
-<form id=f><input id=c autofocus placeholder="help"> <button>Send</button></form>
+<p class="note">ESP32-S3 TCI-to-GPA-100 BLE (CI-V) &amp; Antenna Switch Bridge — HTTP Basic login enabled.</p>
+<nav class="nav">
+  <a href="/" class="active">Status</a>
+  <a href="/control">Controls (all commands)</a>
+  <a href="/antenna">Antenna switch settings</a>
+</nav>
+<h2>Status <button type="button" onclick="st()">Refresh</button></h2>
+<pre id=s>Loading...</pre>
+<h2>Console Command</h2>
+<div class="row">
+  <button type="button" onclick="run('status')">Status</button>
+  <button type="button" onclick="run('tci')">TCI</button>
+  <button type="button" onclick="run('amp')">Amp</button>
+  <button type="button" onclick="run('antenna')">Antenna</button>
+  <button type="button" onclick="run('tuner')">Tuner</button>
+  <button type="button" onclick="run('log')">Log Level</button>
+  <button type="button" onclick="run('help')">Help</button>
+</div>
+<form id=f class="row"><input id=c autofocus placeholder="help | status | tci | amp | antenna"> <button type="submit">Send</button></form>
 <pre id=o></pre>
 <script>
-async function st(){try{s.textContent=await(await fetch('/status')).text()}catch(e){s.textContent='no response'}}
-f.onsubmit=async e=>{e.preventDefault();o.textContent='...';
-o.textContent=await(await fetch('/cmd',{method:'POST',body:new URLSearchParams({c:c.value})})).text();
-c.value='';st()};
-st();setInterval(st,2000);
-</script>)html";
+async function st(){try{s.textContent=await(await fetch('/status')).text()}catch(e){s.textContent='No response'}}
+async function run(cmd){
+  const t=(cmd||'').trim();if(!t)return;
+  o.textContent='> '+t+'\n...';
+  try{o.textContent='> '+t+'\n'+await(await fetch('/cmd',{method:'POST',body:new URLSearchParams({c:t})})).text()}
+  catch(e){o.textContent='> '+t+'\nRequest failed.'}
+  st();
+}
+f.onsubmit=e=>{e.preventDefault();const v=c.value;c.value='';run(v)};
+st();setInterval(st,3000);
+</script>
+</body>
+</html>)html";
 
 static const char kAntennaPage[] PROGMEM = R"html(<!doctype html>
-<meta name=viewport content="width=device-width,initial-scale=1">
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Antenna switch - TCI-BLE-CI-V-Bridge</title>
 <style>
-body{font-family:sans-serif;max-width:70em;margin:1em auto;padding:0 1em}
-table{border-collapse:collapse;width:100%;margin:1em 0}
-th,td{border:1px solid #bbb;padding:.35em;text-align:left}
+body{font-family:system-ui,sans-serif;max-width:68em;margin:1em auto;padding:0 1em;color:#1b1f23;background:#fafafa}
+h1{margin:.2em 0 .1em}
+h2{margin:1.1em 0 .4em;font-size:1.1em;border-bottom:1px solid #ddd;padding-bottom:.2em}
+.note{color:#555;font-size:.9em;margin:.2em 0 .8em}
+.nav{display:flex;gap:.5em;flex-wrap:wrap;margin:.6em 0 1em}
+.nav a{text-decoration:none;padding:.35em .75em;border:1px solid #bbb;border-radius:4px;background:#fff;color:#1b1f23;font-size:.9em}
+.nav a:hover{background:#e8e8e8}
+.nav a.active{background:#1b1f23;color:#fff;border-color:#1b1f23}
+.card{background:#fff;border:1px solid #ddd;border-radius:6px;padding:.75em;margin:.75em 0}
+.row{display:flex;gap:.4em;flex-wrap:wrap;align-items:center;margin:.5em 0}
+table{border-collapse:collapse;width:100%;margin:.6em 0;background:#fff}
+th,td{border:1px solid #ddd;padding:.4em .5em;text-align:left}
+th{background:#f0f0f0;font-weight:600}
+input,select{padding:.32em .45em;border:1px solid #bbb;border-radius:4px}
 input{max-width:12em}input[type=number]{width:11em}
-button,select{padding:.35em}
+button{padding:.38em .7em;border:1px solid #888;border-radius:4px;background:#f0f0f0;cursor:pointer}
+button:hover{background:#e2e2e2}
+pre{background:#111;color:#e6edf3;padding:.75em;border-radius:6px;white-space:pre-wrap;overflow-x:auto;font-size:.9em;min-height:1.5em}
 </style>
+</head>
+<body>
 <h1>Antenna switch settings</h1>
-<p>Frequencies are in MHz. Bounds are low-inclusive and high-exclusive. Unmatched
-frequencies deactivate the band outputs. Custom ranges support transverters up to 122 GHz.</p>
-<p>The dedicated PTT output follows TCI state regardless of frequency; band outputs remain selected in receive.</p>
+<nav class="nav">
+  <a href="/">Status</a>
+  <a href="/control">Controls (all commands)</a>
+  <a href="/antenna" class="active">Antenna switch settings</a>
+</nav>
+<p class="note">Frequencies are in MHz. Bounds are low-inclusive and high-exclusive. Unmatched
+frequencies deactivate the band outputs. Custom ranges support transverters up to 122 GHz.
+The dedicated PTT output follows TCI state regardless of frequency; band outputs remain selected in receive.</p>
 <form id=form>
-<label>Output mode:
+<div class="card">
+<label><strong>Output mode:</strong>
 <select id=mode><option value=parallel>Parallel (one active line)</option>
 <option value=encoded>Encoded 4-bit (0-15)</option></select></label>
 <table><thead><tr><th>Band</th><th>Low (MHz)</th><th>High (MHz, exclusive)</th>
 <th id=outputHeading>Output (1-5)</th><th></th></tr></thead><tbody id=rows></tbody></table>
+<div class="row">
+  <button type=button id=add>Add band</button>
+  <button type=submit>Save settings</button>
+</div>
+</div>
+<div class="card">
 <h2>GPIO line polarity</h2>
 <table><thead><tr><th>Line</th><th>Signal</th><th>Polarity</th></tr></thead><tbody>
 <tr><td>1</td><td>Parallel output 1 / encoded bit 0</td><td><select id=polarity0><option value=1>Active high</option><option value=0>Active low</option></select></td></tr>
@@ -981,10 +1230,9 @@ frequencies deactivate the band outputs. Custom ranges support transverters up t
 <tr id=line6Row><td>6</td><td id=line6Signal>Optional sixth band output / unused in encoded mode</td><td><select id=polarity5><option value=1>Active high</option><option value=0>Active low</option></select></td></tr>
 <tr><td><span id=pttLineNumber>6</span></td><td>PTT only</td><td><select id=polarity6><option value=1>Active high</option><option value=0>Active low</option></select></td></tr>
 </tbody></table>
-<button type=button id=add>Add band</button>
-<button type=submit>Save settings</button>
+</div>
 </form>
-<pre id=message></pre><p><a href="/">Back to status</a></p>
+<pre id=message></pre>
 <script>
 const rows=document.getElementById('rows'),message=document.getElementById('message');
 const mode=document.getElementById('mode');
@@ -1045,21 +1293,41 @@ document.getElementById('form').onsubmit=async event=>{
  }catch(error){message.textContent='Save failed: '+error}
 };
 load().catch(error=>message.textContent='Could not load settings: '+error);
-</script>)html";
+</script>
+</body>
+</html>)html";
 
 static const char kControlPage[] PROGMEM = R"html(<!doctype html>
-<meta name=viewport content="width=device-width,initial-scale=1">
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Controls - TCI-BLE-CI-V-Bridge</title>
 <style>
-body{font-family:sans-serif;max-width:60em;margin:1em auto;padding:0 1em}
-fieldset{margin:1em 0}legend{font-weight:bold}
-form{margin:.4em 0;display:flex;flex-wrap:wrap;gap:.4em;align-items:center;padding:.2em .4em;border-radius:4px}
-form span{color:#555;flex:1 1 14em}
-input{width:9em}button{padding:.35em .8em}
-pre{background:#eee;padding:.5em;white-space:pre-wrap;position:sticky;bottom:0;border:1px solid #bbb;min-height:3em}
+body{font-family:system-ui,sans-serif;max-width:60em;margin:1em auto;padding:0 1em;color:#1b1f23;background:#fafafa}
+h1{margin:.2em 0 .1em}
+h2{margin:1.1em 0 .4em;font-size:1.1em;border-bottom:1px solid #ddd;padding-bottom:.2em}
+.nav{display:flex;gap:.5em;flex-wrap:wrap;margin:.6em 0 1em}
+.nav a{text-decoration:none;padding:.35em .75em;border:1px solid #bbb;border-radius:4px;background:#fff;color:#1b1f23;font-size:.9em}
+.nav a:hover{background:#e8e8e8}
+.nav a.active{background:#1b1f23;color:#fff;border-color:#1b1f23}
+fieldset{background:#fff;border:1px solid #ddd;border-radius:6px;padding:.6em .8em;margin:.8em 0}
+legend{font-weight:600;padding:0 .35em}
+form{margin:.35em 0;display:flex;flex-wrap:wrap;gap:.4em;align-items:center;padding:.25em .4em;border-radius:4px}
+form span{color:#555;flex:1 1 14em;font-size:.92em}
+input{width:9em;padding:.32em .45em;border:1px solid #bbb;border-radius:4px}
+button{padding:.38em .75em;border:1px solid #888;border-radius:4px;background:#f0f0f0;cursor:pointer}
+button:hover{background:#e2e2e2}
+pre{background:#111;color:#e6edf3;padding:.75em;border-radius:6px;white-space:pre-wrap;overflow-x:auto;position:sticky;bottom:0;border:1px solid #333;min-height:3em;font-size:.9em}
 </style>
+</head>
+<body>
 <h1>Controls</h1>
-<p><a href="/">Back to status</a> | <a href="/antenna">Antenna switch settings</a></p>
+<nav class="nav">
+  <a href="/">Status</a>
+  <a href="/control" class="active">Controls (all commands)</a>
+  <a href="/antenna">Antenna switch settings</a>
+</nav>
 <div id=groups></div>
 <h2>Last reply</h2><pre id=out>(none)</pre>
 <script>
@@ -1107,9 +1375,7 @@ const G=[
 ['LEDs',[
  ['Show dim','dim','Current LED / LCD backlight brightness'],
  ['Set dim','dim {}','Brightness 0-255, saved (default 19 LEDs, 128 AtomS3 LCD)',['0-255']],
- ['LED test','ledtest','Light each LED in turn (about 12 s, prototype only)']]],
-['Login password (web page and TCP console, not Wi-Fi)',[
- ['Change','passwd {} {}','Login password, 4 to 32 characters, no spaces, saved. The Wi-Fi password is set on USB serial only (wifi command)',['old','new'],false,true]]]];
+ ['LED test','ledtest','Light each LED in turn (about 12 s, prototype only)']]]];
 const groups=document.getElementById('groups'),out=document.getElementById('out');
 // Rows whose option is active when the /status text matches.
 const ACT={'amp pttmode off':/pttmode=off/,'amp pttmode on':/pttmode=on/,'amp pttmode vhf':/pttmode=vhf/,'amp pttmode hf':/pttmode=hf/,
@@ -1152,7 +1418,9 @@ for(const [title,items] of G){
  groups.appendChild(fs);
 }
 refresh();setInterval(refresh,3000);
-</script>)html";
+</script>
+</body>
+</html>)html";
 
 static void runCommand(const char* text, Print& out) {
     char line[128];
@@ -1161,13 +1429,38 @@ static void runCommand(const char* text, Print& out) {
 }
 
 static bool webAuthorized() {
-    if (web.authenticate("admin", password.c_str())) return true;
+    if (!webAuth.configured) {
+        web.send(403, "text/plain",
+                 "Web UI locked: set username and password on the USB serial console using 'web auth USER PASSWORD'.\n");
+        return false;
+    }
+    const String hdr = web.header("Authorization");
+    if (hdr.startsWith("Basic ")) {
+        uint8_t decoded[120] = {};
+        size_t outLen = 0;
+        const char* b64 = hdr.c_str() + 6;
+        if (mbedtls_base64_decode(decoded, sizeof(decoded) - 1, &outLen,
+                                  reinterpret_cast<const uint8_t*>(b64), strlen(b64)) == 0) {
+            decoded[outLen] = '\0';
+            char* colon = strchr(reinterpret_cast<char*>(decoded), ':');
+            if (colon) {
+                *colon = '\0';
+                const bool ok = (strcmp(reinterpret_cast<const char*>(decoded), webAuth.user) == 0) &&
+                                verifyPassword(colon + 1);
+                memset(decoded, 0, sizeof(decoded));
+                if (ok) return true;
+            }
+        }
+        memset(decoded, 0, sizeof(decoded));
+    }
     delay(1000);  // slows password guessing
     web.requestAuthentication(BASIC_AUTH, "TCI-BLE-CI-V-Bridge");
     return false;
 }
 
 static void webBegin() {
+    static const char* kAuthHeaders[] = {"Authorization"};
+    web.collectHeaders(kAuthHeaders, 1);
     web.on("/", HTTP_GET, [] {
         if (webAuthorized()) web.send_P(200, "text/html", kWebPage);
     });
@@ -1253,7 +1546,7 @@ void setup() {
     loadWifi();
     loadTciTarget();
     Serial.println("\nTCI-BLE-CI-V-Bridge - tuner/PTT/RF control is simulated unless tune is enabled");
-    Serial.println("Enter help for commands.");
+    Serial.println("Console ready. Type 'help' for commands (use 'log off' to pause log scrolling).");
     showStatus(Serial);
 
     tci.setStatusChangeCallback([](TCIClient::Status status) {
@@ -1266,11 +1559,14 @@ void setup() {
             gpa100ble::setPtt(false);
 #endif
         }
-        Serial.printf("TCI status=%s\n", status == TCIClient::Status::Connected ? "connected" :
-                      status == TCIClient::Status::Connecting ? "connecting" : "disconnected");
+        if (logTciEnabled()) {
+            Serial.printf("TCI status=%s\n", status == TCIClient::Status::Connected ? "connected" :
+                          status == TCIClient::Status::Connecting ? "connecting" : "disconnected");
+        }
     });
     tci.setRawCallback([](const char* msg, size_t len) {
         // Skip high-rate RX meter traffic; log everything else for protocol discovery.
+        if (!logInfoEnabled()) return;
         if (len >= 3 && !strncasecmp(msg, "rx_", 3)) return;
         Serial.printf("TCI RAW %.*s\n", static_cast<int>(len > 160 ? 160 : len), msg);
     });
@@ -1283,10 +1579,14 @@ void setup() {
 #endif
         // A tune still waiting for quiet when PTT drops was requested after keying
         // (Thetis order); the operator has released, so cancel rather than start late.
-        if (!tx && sim.cancelTune()) Serial.println("TCI tune cancelled: PTT dropped before line was quiet");
+        if (!tx && sim.cancelTune() && logTciEnabled()) {
+            Serial.println("TCI tune cancelled: PTT dropped before line was quiet");
+        }
         const bool ok = sim.setPtt(tx);
-        Serial.printf("TCI trx=%u tx=%u -> sim ptt %s\n", static_cast<unsigned>(trx), tx,
-                      ok ? "accepted" : "rejected");
+        if (logTciEnabled()) {
+            Serial.printf("TCI trx=%u tx=%u -> sim ptt %s\n", static_cast<unsigned>(trx), tx,
+                          ok ? "accepted" : "rejected");
+        }
     });
     tci.setTuneCallback([](uint32_t trx, bool on) {
         // Tune keys the transmitter without a TRX message, so the amp must follow it too.
@@ -1300,9 +1600,11 @@ void setup() {
         static bool tuneStarted = false;
         if (on) {
             tuneStarted = sim.startTune();
-            Serial.printf("TCI tune=1 -> %s\n", !tuneStarted ? "tune ignored: sim not ready" :
-                          sim.state() == Simulator::State::WaitQuiet ? "tune waiting for quiet line" :
-                          "sim tune started");
+            if (logTciEnabled()) {
+                Serial.printf("TCI tune=1 -> %s\n", !tuneStarted ? "tune ignored: sim not ready" :
+                              sim.state() == Simulator::State::WaitQuiet ? "tune waiting for quiet line" :
+                              "sim tune started");
+            }
         } else if (tuneStarted) {
             tuneStarted = false;
 #if TUNER_HW_ENABLED
@@ -1311,12 +1613,16 @@ void setup() {
 #else
             const bool ok = sim.cancelTune() || (sim.state() == Simulator::State::Tuning && sim.finishTune(true));
 #endif
-            Serial.printf("TCI tune=0 -> %s\n", ok ? "sim tune ended or cancelled" : "no active tune");
+            if (logTciEnabled()) {
+                Serial.printf("TCI tune=0 -> %s\n", ok ? "sim tune ended or cancelled" : "no active tune");
+            }
         }
     });
     tci.setVfoChangedCallback([](uint32_t receiver, uint32_t channel, double frequency) {
-        Serial.printf("TCI VFO receiver=%u channel=%u frequency=%.0f Hz (monitor only)\n",
-                      static_cast<unsigned>(receiver), static_cast<unsigned>(channel), frequency);
+        if (logTciEnabled()) {
+            Serial.printf("TCI VFO receiver=%u channel=%u frequency=%.0f Hz (monitor only)\n",
+                          static_cast<unsigned>(receiver), static_cast<unsigned>(channel), frequency);
+        }
         const uint64_t frequencyHz = tciFrequencyHz(frequency);
         if (receiver == 0 && channel == 0 && !txFreqSeen) setAntennaFrequency(frequencyHz);
 #if GPA100_BLE_ENABLED
@@ -1355,6 +1661,7 @@ void setup() {
     } else {
         Serial.println("Wi-Fi not configured: use 'wifi SSID PASSWORD' on the USB serial port");
     }
+    Serial.print("> ");
 }
 
 void loop() {
@@ -1382,8 +1689,10 @@ void loop() {
     static uint32_t lastWifiReport = 0;
     if (wifiSsid.length() && !connected && millis() - lastWifiReport > 10000) {
         lastWifiReport = millis();
-        Serial.printf("Wi-Fi status=%d (1=no SSID, 4=connect failed/wrong password, 6=wrong password/disconnected)\n",
-                      static_cast<int>(WiFi.status()));
+        if (logWarnEnabled()) {
+            Serial.printf("Wi-Fi status=%d (1=no SSID, 4=connect failed/wrong password, 6=wrong password/disconnected)\n",
+                          static_cast<int>(WiFi.status()));
+        }
     }
     tci.loop();
 #if GPA100_BLE_ENABLED
