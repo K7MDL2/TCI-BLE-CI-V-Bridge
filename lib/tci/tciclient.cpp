@@ -185,7 +185,10 @@ void TCIClient::webSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
             break;
 
         case WStype_CONNECTED:
-            // Status stays Connecting until READY
+            // Status stays Connecting until READY. This client only needs control messages, so
+            // stop the RX audio some servers (hpsdr-rs) stream by default and shrink any frames.
+            wsClient.sendTXT("audio_stream_samples:100;");
+            wsClient.sendTXT("audio_stop:0;");
             break;
 
         case WStype_TEXT:
