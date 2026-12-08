@@ -428,6 +428,20 @@ static void applyLogPreset(LogPreset p) {
 }
 
 static bool logInfoEnabled() { return currentLogPreset == LogPreset::Info; }
+
+static void loadLogPreset() {
+    prefs.begin("rt11", true);
+    const uint8_t v = prefs.getUChar("loglvl", static_cast<uint8_t>(LogPreset::Info));
+    prefs.end();
+    applyLogPreset(v <= static_cast<uint8_t>(LogPreset::Info) ? static_cast<LogPreset>(v) : LogPreset::Info);
+}
+
+static bool saveLogPreset(LogPreset p) {
+    prefs.begin("rt11", false);
+    const bool ok = prefs.putUChar("loglvl", static_cast<uint8_t>(p)) == 1;
+    prefs.end();
+    return ok;
+}
 static bool logTciEnabled() { return currentLogPreset == LogPreset::Info || currentLogPreset == LogPreset::Tci; }
 static bool logWarnEnabled() { return currentLogPreset != LogPreset::Off && currentLogPreset != LogPreset::Error; }
 
@@ -896,11 +910,18 @@ static void handleLine(char* line, Print& out) {
     } else if (!strcmp(command, "antenna") && !arg) {
         showAntennaStatus(out);
         return;
+    } else if (!strcmp(command, "reboot") && !arg) {
+        out.println("Rebooting...");
+        out.flush();
+        delay(200);
+        ESP.restart();
+        return;
     } else if ((!strcmp(command, "help") || !strcmp(command, "?")) && !arg) {
         out.printf(
             "--- TCI-BLE-CI-V-Bridge Console Help ---\n"
             "  help | ?                    Show this help menu\n"
             "  status                      Show simulator, LED, and system status\n"
+            "  reboot                      Restart the device\n"
             "  log [off|error|warn|tci|info]\n"
             "                              Show or set log output (current: %s)\n"
             "  tci [HOST PORT]             Show or set/save TCI server target\n"
@@ -933,7 +954,8 @@ static void handleLine(char* line, Print& out) {
             out.printf("Invalid log level '%s'. Use: log [off|error|warn|tci|info]\n", arg);
             return;
         }
-        out.printf("Log level set to %s.\n", logPresetName(currentLogPreset));
+        out.printf("Log level set to %s%s.\n", logPresetName(currentLogPreset),
+                   saveLogPreset(currentLogPreset) ? " (saved)" : " (WARNING could not save to flash)");
         return;
             } else if (!strcmp(command, "dim") && !arg2) {
                 if (arg) {
@@ -1981,6 +2003,7 @@ void setup() {
     }
 #endif
     loadDim();
+    loadLogPreset();
     loadPassword();
     loadTuneEnabled();
     loadAntennaConfig();

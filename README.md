@@ -141,7 +141,8 @@ keep periodic logs from scrolling menus off screen.
 | Command | Action |
 | --- | --- |
 | `help` / `?`, `status` | Formatted help menu and simulator/system status |
-| `log [off\|error\|warn\|tci\|info]` | Show or set console log output (default `info`; `off`/`error` stop scrolling) |
+| `log [off\|error\|warn\|tci\|info]` | Show or set console log output (default `info`; `off`/`error` stop scrolling). The level is saved and persists across reboots |
+| `reboot` | Restart the device |
 | `antenna` | Show the current frequency-to-output selection |
 | `login PASSWORD` | Unlock a TCP console session |
 | `web` | Show Web UI login status (configured username or locked) |
