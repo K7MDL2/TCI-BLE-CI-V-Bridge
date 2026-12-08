@@ -63,9 +63,7 @@
 
 #if defined(ESP8266) || defined(ESP32)
 
-// Local change: 17 KB so one 2048-sample stereo float32 TCI audio frame (16.4 KB), which some
-// servers send before they see any client command, is not rejected as too big (stock: 15 KB).
-#define WEBSOCKETS_MAX_DATA_SIZE (17 * 1024)
+#define WEBSOCKETS_MAX_DATA_SIZE (15 * 1024)
 #define WEBSOCKETS_USE_BIG_MEM
 #define GET_FREE_HEAP ESP.getFreeHeap()
 // moves all Header strings to Flash (~300 Byte)
