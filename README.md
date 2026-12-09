@@ -4,6 +4,11 @@
 
 **TCI-BLE-CI-V-Bridge** is a compact, radio-independent **ESP32-S3** bridge that follows your SDR software over **TCI (Transceiver Control Interface)** and automates shack accessories over **Bluetooth LE (BLE)** and **GPIO** — no serial or PTT cables required between your PC and amplifier.
 
+Seen here running on a M5stack AtomS3 connected by BT to the GPA-100 amp and TCI to my Linux computer.
+
+<img width="1482" height="723" alt="image" src="https://github.com/user-attachments/assets/6bedfd08-a433-4dd0-8ba8-bff1927f6664" />
+
+
 ---
 
 ## Purpose & Use Cases
@@ -127,12 +132,11 @@ and open `http://<board IP>/` in a browser on your LAN. The UI provides:
 - **Antenna Switch (`/antenna`)**: Interactive band table and per-line GPIO
   polarity editor.
 
+<img width="687" height="407" alt="image" src="https://github.com/user-attachments/assets/fe15a50c-026c-4952-977b-c5dbec818f2b" />
 
-<img width="1035" height="653" alt="Web UI status view" src="https://github.com/user-attachments/assets/6fe2a9c7-5d97-4ae8-b4cd-f1fedb8e1d91" />
+<img width="371" height="678" alt="image" src="https://github.com/user-attachments/assets/d8fea14b-2d47-4284-b716-ea9088bcfe3f" />
 
-<img width="558" height="757" alt="Web UI controls page" src="https://github.com/user-attachments/assets/355eb636-0556-4ac8-a429-ce3404f1c370" />
-
-<img width="630" height="822" alt="Web UI antenna switch page" src="https://github.com/user-attachments/assets/c7977c13-0291-4a77-b056-8b2dc830a3e1" />
+<img width="422" height="551" alt="image" src="https://github.com/user-attachments/assets/836f238a-139c-446a-a1f4-0f1c06298efd" />
 
 ### Serial & TCP Console
 
@@ -331,9 +335,32 @@ Entries without a custom name show **Rig #1**, **Rig #2**, or **Rig #3**
 according to their current slot. Console and web lists show the name before the
 address and port.
 
-<img src="docs/atoms3-main-2m.jpg" width="220" alt="AtomS3 main page, 2 m">
-<img src="docs/atoms3-main-23cm.jpg" width="220" alt="AtomS3 main page, 23 cm">
-<img src="docs/atoms3-details.jpg" width="220" alt="AtomS3 details page">
+In receive, connected to a TCI server (the app controlling the radio) and to the GPA-100 amp on the 30M band
+<img width="2016" height="1134" alt="20261208_181711" src="https://github.com/user-attachments/assets/8968324a-4dab-4700-b985-d3d9146e82fa" />
+
+In transmit on the 2M Band.  PTT to the amp via BT or GPIO is blocked if VHF Blocked option is enabled.
+<img width="2016" height="1134" alt="20261208_181800" src="https://github.com/user-attachments/assets/740b7b44-d757-4404-a631-078c36508d18" />
+
+The AtomS3 LCD screen is also a push button.  Tap it to cycle through the screens.  The ESP32-S3-DevKitC-1 board uses LEDs.  The screen is far more user friendly and still very low cost, especially if you do not need GPIO though the AtomS3 does have a few GPIO lines on the back.
+
+Connection details
+<img width="2016" height="1134" alt="20261208_181844" src="https://github.com/user-attachments/assets/600d110f-b079-45c6-9c5e-2117f2a4aff1" />
+
+Rig names are customizable up to 10 characters.  Here the 1st TCI server is my Linux machine
+<img width="2016" height="1134" alt="20261208_181917" src="https://github.com/user-attachments/assets/e1afec07-3193-40a2-b69b-e4358fe382e0" />
+
+2nd TCI server is my Windows 11 machine
+<img width="2016" height="1134" alt="20261208_181926" src="https://github.com/user-attachments/assets/a362e306-047a-43e3-94ac-26aa5c67b5a1" />
+
+The 3rd possible TCI server is not yet configured here
+<img width="2016" height="1134" alt="20261208_181943" src="https://github.com/user-attachments/assets/bfa50f7a-f678-4db3-a917-4a8b5977fad0" />
+
+
+
+
+
+
+
 
 ### Prototype LEDs
 
