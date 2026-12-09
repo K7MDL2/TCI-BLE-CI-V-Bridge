@@ -6,7 +6,19 @@
 
 If you use the GPIO and appropriate buffering, this can also do antenna and/or transverter switching and wired PTT (PTT breakout) for each band.  There are up to 3 transceiver connections possible, selected on the console, web page, or the AtomS3 pushbutton screen.  This is handy if you are running a SDR app on multiple computers and the SDR (or a networked radio like the IC-705 controlled with sdroxide app) is network connected.  If you have an RF switch (maybe controlled by the GPIO) you can also share the amplifier with multiple radios. A future change could have band patterns per radio to better support multiple rigs and still select a HF antenna per band.
 
-Seen here running on a M5stack AtomS3 connected by BT to the GPA-100 amp and TCI to my Linux computer.
+Seen here running on a M5stack AtomS3 connected by BT to the GPA-100 amp and TCI to my Linux computer.   My current setup is a Hermes Lite 2 (aka HL2) HF networked ARP SDR connected to the Xiegu GPA-100 amp via Bluetooth (BLE to be precise).  I only have 1 HF antenna shared by a manual RF switch on the output of the amp
+````
+SDR app -> TCI -> TCI-BLE_Bridge -> GPA-100 BT (PTT over BT and band following)
+
+HL2 ANT port -> GPA-100 -> Ant Switch -> Antenna Tuner -> Antenna (RF flow)
+
+HL2 RF1 and AuxRF (split IF) -> dual band VHF transverter -> VHF antennas (RF cables and wired PTT between the HL2 and transverters and the GPA-100)
+
+(optional) HL2 IO board analog band voltage (Icom or Yaesu) -> GPA-100
+````
+The presence of the transverters in the above diagram highlights the band decoder capability. It can operate GPIO per band, and PTT over GPIO and/or BT.  In this case I have a PTT feature in the Bridge that blocks PTT to the GPA-100 when I am on VHF bands since the HF amp will be idle.
+
+In the above example I could just wire PTT for VHF and HF bands HL2 IO Board and write custom firmware to operate PTT and select the transverters automatically, as well as send out analog voltage for the GPA-100 to track band changes.  This works fine for radios like the HL2.  For radios without programmable outputs, USB HID relays boards, or GPIO (RPi), or folks who cannot write such firmware, this can be a solution.
 
 <img width="1482" height="723" alt="image" src="https://github.com/user-attachments/assets/6bedfd08-a433-4dd0-8ba8-bff1927f6664" />
 
