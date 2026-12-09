@@ -2,7 +2,9 @@
 
 # TCI-BLE-CI-V-Bridge
 
-**TCI-BLE-CI-V-Bridge** is a compact, radio-independent **ESP32-S3** bridge that follows your SDR software over **TCI (Transceiver Control Interface)** and automates shack accessories over **Bluetooth LE (BLE)** and **GPIO** — no serial or PTT cables required between your PC and amplifier.
+**TCI-BLE-CI-V-Bridge** is a compact, radio-independent **ESP32-S3** bridge that follows your SDR software over **TCI (Transceiver Control Interface)** and automates shack accessories over **Bluetooth LE (BLE)** and **GPIO** — no serial or PTT cables required between your PC and amplifier.  
+
+If you use the GPIO and appropriate buffering, this can also do antenna and/or transverter switching and wired PTT (PTT breakout) for each band.  There are up to 3 transceiver connections possible, selected on the console, web page, or the AtomS3 pushbutton screen.  This is handy if you are running a SDR app on multiple computers and the SDR (or a networked radio like the IC-705 controlled with sdroxide app) is network connected.  If you have an RF switch (maybe controlled by the GPIO) you can also share the amplifier with multiple radios. A future change could have band patterns per radio to better support multiple rigs and still select a HF antenna per band.
 
 Seen here running on a M5stack AtomS3 connected by BT to the GPA-100 amp and TCI to my Linux computer.
 
@@ -354,12 +356,6 @@ Rig names are customizable up to 10 characters.  Here the 1st TCI server is my L
 
 The 3rd possible TCI server is not yet configured here
 <img width="2016" height="1134" alt="20261208_181943" src="https://github.com/user-attachments/assets/bfa50f7a-f678-4db3-a917-4a8b5977fad0" />
-
-
-
-
-
-
 
 
 ### Prototype LEDs
