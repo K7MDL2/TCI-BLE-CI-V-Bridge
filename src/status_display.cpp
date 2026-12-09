@@ -3,6 +3,9 @@
 #if DISPLAY_ENABLED
 #include <Arduino.h>
 #include <M5Unified.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
 #include "status_display.h"
 
 namespace statusdisplay {
@@ -11,13 +14,86 @@ namespace {
 constexpr int kSize = 128;
 constexpr uint16_t kBg = TFT_BLACK;
 constexpr uint32_t kFrameMs = 100;
-constexpr uint8_t kPages = 2;
+constexpr uint32_t kResultFlashMs = 600;
+constexpr uint8_t kPages = 5;
 
 M5Canvas canvas(&M5.Display);
 uint8_t page = 0;
 uint32_t lastFrame = 0;
 uint8_t lastBrightness = 0;
+enum class Selection { Idle, Pending, Connecting, Connected, Timeout, SaveFailed, WifiFailed, LinkFailed };
+Selection selection = Selection::Idle;
+uint32_t selectionTime = 0;
+bool resultFlash = false;
+uint32_t resultFlashTime = 0;
+String selectedHost;
+uint16_t selectedPort = 0;
 
+struct Snapshot {
+    Info info;
+    char ip[16];
+    char wifiReason[64];
+    char hosts[3][64];
+    char ampPttMode[8];
+    uint32_t selectionReply;
+    bool selectionSaved;
+};
+QueueHandle_t infoQueue = nullptr;
+QueueHandle_t selectionQueue = nullptr;
+uint32_t selectionReply = 0;  // Written only by the main task.
+bool selectionSaved = false;
+
+uint8_t updateScreen(const Info& info);
+void applySelectionReply(bool saved);
+
+void displayTask(void*) {
+    Snapshot snapshot{};
+    uint32_t lastReply = 0;
+    TickType_t wake = xTaskGetTickCount();
+    for (;;) {
+        Snapshot next;
+        if (xQueueReceive(infoQueue, &next, 0) == pdTRUE) snapshot = next;
+        snapshot.info.ip = snapshot.ip;
+        snapshot.info.wifiReason = snapshot.wifiReason;
+        snapshot.info.ampPttMode = snapshot.ampPttMode[0] ? snapshot.ampPttMode : nullptr;
+        for (uint8_t i = 0; i < 3; ++i) snapshot.info.tciHosts[i] = snapshot.hosts[i];
+        if (snapshot.selectionReply != lastReply) {
+            lastReply = snapshot.selectionReply;
+            applySelectionReply(snapshot.selectionSaved);
+        }
+        const uint8_t requested = updateScreen(snapshot.info);
+        if (requested) {
+            selection = Selection::Pending;
+            xQueueOverwrite(selectionQueue, &requested);
+        }
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(5));
+    }
+}
+
+void showResult(Selection result) {
+    selection = result;
+    resultFlash = true;
+    resultFlashTime = millis();
+    lastFrame = resultFlashTime - kFrameMs;
+}
+
+void drawResult() {
+    const bool success = selection == Selection::Connected;
+    const uint16_t background = success ? TFT_GREEN : TFT_RED;
+    canvas.fillSprite(background);
+    canvas.setTextColor(success ? TFT_BLACK : TFT_WHITE, background);
+    canvas.setTextDatum(middle_center);
+    canvas.setFont(&fonts::Font4);
+    if (success) {
+        canvas.setTextSize(0.9f);
+        canvas.drawString("Connected", kSize / 2, kSize / 2);
+    } else {
+        canvas.setTextSize(0.9f);
+        canvas.drawString("Connection", kSize / 2, 48);
+        canvas.drawString("Failed", kSize / 2, 80);
+    }
+    canvas.setTextSize(1);
+}
 
 void chip(int x, int w, const char* label, uint16_t color) {
     canvas.fillRoundRect(x, 2, w, 20, 4, color);
@@ -139,6 +215,71 @@ void drawDetails(const Info& info) {
     drawLine(102, "Up", value);
 }
 
+void centered(int y, const String& text, uint16_t color) {
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextDatum(top_center);
+    canvas.setTextColor(color, kBg);
+    float size = 1.0f;
+    while (size > 0.5f) {
+        canvas.setTextSize(size);
+        if (canvas.textWidth(text) <= kSize - 4) break;
+        size -= 0.05f;
+    }
+    canvas.drawString(text, kSize / 2, y);
+    canvas.setTextSize(1);
+}
+
+void drawServer(const Info& info) {
+    const uint8_t slot = page - 2;
+    const bool busy = selection != Selection::Idle;
+    const char* host = busy ? selectedHost.c_str() : info.tciHosts[slot];
+    const uint16_t port = busy ? selectedPort : info.tciPorts[slot];
+    centered(2, "TCI server " + String(slot + 1), TFT_YELLOW);
+    centered(24, port ? String(host) : "(empty)", TFT_WHITE);
+    centered(42, port ? "Port " + String(port) : "Set via console/web", TFT_LIGHTGREY);
+    if (!info.wifiUp) {
+        centered(64, "Wi-Fi disconnected", TFT_RED);
+        centered(82, info.wifiReason, TFT_RED);
+        centered(106, "Selection disabled", TFT_LIGHTGREY);
+    } else {
+        switch (selection) {
+        case Selection::Pending:
+            centered(66, "Selecting...", TFT_YELLOW);
+            break;
+        case Selection::Connecting:
+            centered(66, "Connecting...", TFT_YELLOW);
+            centered(86, String((millis() - selectionTime) / 1000) + " seconds", TFT_WHITE);
+            break;
+        case Selection::Connected:
+            centered(66, "TCI connected", TFT_GREEN);
+            centered(86, "Returning home...", TFT_WHITE);
+            break;
+        case Selection::Timeout:
+            centered(64, "Connection timeout", TFT_RED);
+            centered(82, "Retrying in background", TFT_LIGHTGREY);
+            centered(106, "Hold to retry", TFT_WHITE);
+            break;
+        case Selection::SaveFailed:
+            centered(66, "Flash save failed", TFT_RED);
+            centered(106, "Hold to retry", TFT_WHITE);
+            break;
+        case Selection::WifiFailed:
+            centered(66, "Wi-Fi link was lost", TFT_RED);
+            centered(106, "Hold to retry", TFT_WHITE);
+            break;
+        case Selection::LinkFailed:
+            centered(66, "TCI link was lost", TFT_RED);
+            centered(106, "Hold to retry", TFT_WHITE);
+            break;
+        default:
+            centered(66, slot == 0 && port ? "Active target" : "Recent server", TFT_CYAN);
+            centered(86, "Click: next page", TFT_LIGHTGREY);
+            if (port) centered(106, "Hold: select", TFT_WHITE);
+            break;
+        }
+    }
+}
+
 }  // namespace
 
 void begin() {
@@ -150,26 +291,112 @@ void begin() {
     cfg.internal_mic = false;
     cfg.output_power = false;
     M5.begin(cfg);
+    M5.BtnA.setDebounceThresh(5);
+    M5.BtnA.setHoldThresh(800);
     M5.Display.setRotation(3);
     M5.Display.fillScreen(kBg);
     canvas.setColorDepth(16);
     canvas.createSprite(kSize, kSize);
+    infoQueue = xQueueCreate(1, sizeof(Snapshot));
+    selectionQueue = xQueueCreate(1, sizeof(uint8_t));
+    if (!infoQueue || !selectionQueue ||
+        xTaskCreate(displayTask, "display", 6144, nullptr, 1, nullptr) != pdPASS) {
+        Serial.println("ERROR could not start display/button task");
+        if (infoQueue) vQueueDelete(infoQueue);
+        if (selectionQueue) vQueueDelete(selectionQueue);
+        infoQueue = selectionQueue = nullptr;
+    }
 }
 
-void update(const Info& info) {
+namespace {
+
+void applySelectionReply(bool saved) {
+    if (saved) page = 2;  // A selected server moves to the most-recent slot.
+    resultFlash = false;
+    selection = Selection::Connecting;
+    selectionTime = millis();
+    if (!saved) showResult(Selection::SaveFailed);
+}
+
+uint8_t updateScreen(const Info& info) {
     M5.update();
-    if (M5.BtnA.wasClicked()) page = (page + 1) % kPages;
     const uint32_t now = millis();
-    if (now - lastFrame < kFrameMs) return;
+    uint8_t requested = 0;
+    const bool pageClicked = M5.BtnA.wasClicked() && !resultFlash;
+    if (pageClicked) {
+        page = (page + 1) % kPages;
+        selection = Selection::Idle;
+    }
+    if (!resultFlash && page >= 2 && M5.BtnA.wasHold() && info.wifiUp && info.tciPorts[page - 2] &&
+        selection != Selection::Pending && selection != Selection::Connecting && selection != Selection::Connected) {
+        requested = page - 1;
+        selectedHost = info.tciHosts[page - 2];
+        selectedPort = info.tciPorts[page - 2];
+    }
+    if (resultFlash) {
+        if (now - resultFlashTime >= kResultFlashMs) {
+            resultFlash = false;
+            selectionTime = now;
+            lastFrame = now - kFrameMs;
+        }
+    } else if (selection == Selection::Connecting) {
+        if (!info.wifiUp) {
+            showResult(Selection::WifiFailed);
+        } else if (info.tciUp) {
+            showResult(Selection::Connected);
+        } else if (now - selectionTime >= 20000) {
+            showResult(Selection::Timeout);
+        }
+    } else if (selection == Selection::Connected) {
+        if (!info.wifiUp) {
+            showResult(Selection::WifiFailed);
+        } else if (!info.tciUp) {
+            showResult(Selection::LinkFailed);
+        } else if (M5.BtnA.isPressed()) {
+            selectionTime = now;
+        } else if (now - selectionTime >= 1200) {
+            page = 0;
+            selection = Selection::Idle;
+        }
+    }
+    if (!pageClicked && now - lastFrame < kFrameMs) return requested;
     lastFrame = now;
     if (info.brightness != lastBrightness) {
         lastBrightness = info.brightness;
         M5.Display.setBrightness(info.brightness);
     }
     canvas.fillSprite(kBg);
-    if (page == 0) drawMain(info);
-    else drawDetails(info);
+    if (resultFlash) drawResult();
+    else if (page == 0) drawMain(info);
+    else if (page == 1) drawDetails(info);
+    else drawServer(info);
     canvas.pushSprite(0, 0);
+    return requested;
+}
+
+}  // namespace
+
+void selectionStarted(bool saved) {
+    selectionSaved = saved;
+    ++selectionReply;
+}
+
+uint8_t update(const Info& info) {
+    if (!infoQueue || !selectionQueue) return 0;  // Startup failure was reported by begin().
+    // Queue items own their strings; callers' temporary strings cannot cross task boundaries.
+    Snapshot snapshot{};
+    snapshot.info = info;
+    snprintf(snapshot.ip, sizeof(snapshot.ip), "%s", info.ip ? info.ip : "");
+    snprintf(snapshot.wifiReason, sizeof(snapshot.wifiReason), "%s", info.wifiReason ? info.wifiReason : "");
+    snprintf(snapshot.ampPttMode, sizeof(snapshot.ampPttMode), "%s", info.ampPttMode ? info.ampPttMode : "");
+    for (uint8_t i = 0; i < 3; ++i)
+        snprintf(snapshot.hosts[i], sizeof(snapshot.hosts[i]), "%s", info.tciHosts[i] ? info.tciHosts[i] : "");
+    snapshot.selectionReply = selectionReply;
+    snapshot.selectionSaved = selectionSaved;
+    xQueueOverwrite(infoQueue, &snapshot);
+    uint8_t requested = 0;
+    xQueueReceive(selectionQueue, &requested, 0);
+    return requested;
 }
 
 }  // namespace statusdisplay

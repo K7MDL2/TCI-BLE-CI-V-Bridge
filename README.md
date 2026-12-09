@@ -22,6 +22,7 @@
 - **Authenticated LAN Web UI**: Clean, mobile-friendly status, quick controls, and antenna-switch editor protected by HTTP Basic Auth with a random-salt 1000-round `SHA-256` hash in flash (fail-closed until configured via USB serial `web auth`).
 - **Interactive Serial & TCP Console**: `>` prompt with echo/backspace, formatted `help` menu, `log [off|error|warn|tci|info]` verbosity presets, and non-blocking auth rate limiting.
 - **Resilient Wi-Fi Configuration**: Persistent SSID/password, AP BSSID pinning (`wifi bssid`), static IPv4 or DHCP (`wifi ip`), and Wi-Fi TX power control with automatic close-range backoff (`wifi txpower <2-20|auto>`).
+- **Three Saved TCI Servers**: Persistent, most-recent-first server history selectable by console, web controls, or AtomS3 long press, with connection-result flashes and responsive button handling independent of network waits.
 - **Optional Tuner Control (In Development)**: Off by default (`tuner enable`); currently targets LDG RT-11 DB-9 tune/bypass signaling (paused while evaluating TCI-compatible tuners such as the ATR-1000).
 
 ---
@@ -69,8 +70,10 @@ USB-Serial/JTAG (`115200` baud).
 Each GitHub release provides `atoms3-vX.Y-factory.bin` (bootloader, partition
 table, and app in one image) for the M5Stack AtomS3 — no toolchain required:
 
+Latest: [v1.5](https://github.com/K7MDL2/TCI-BLE-CI-V-Bridge/releases/tag/v1.5).
+
 ```bash
-python -m esptool --chip esp32s3 --port COMx write_flash 0x0 atoms3-v1.0-factory.bin
+python -m esptool --chip esp32s3 --port COMx write_flash 0x0 atoms3-v1.5-factory.bin
 ```
 
 `atoms3-vX.Y-app.bin` is the application alone (offset `0x10000`) for updating a
@@ -148,7 +151,9 @@ keep periodic logs from scrolling menus off screen.
 | `web` | Show Web UI login status (configured username or locked) |
 | `web auth USER PASSWORD` | Set initial Web UI/TCP username and password or reset password (USB serial only; stored as salted SHA-256 hash) |
 | `web clear` | Erase stored Web UI/TCP login credentials and lock web access (USB serial only) |
-| `tci [HOST PORT]` | Show or set the TCI server (saved to flash; typical ports: SDRoxide/deskHPSDR `40005`, Thetis `40002`, DigiBridge `50001`) |
+| `tci [HOST PORT]` | Show or set the TCI server (saved to flash; typical ports: SDRoxide/deskHPSDR `40005`, Thetis `40002`, DigiBridge `50001`). Remembers the last 3 unique host:port combinations, most recent first |
+| `tci list` | Show the saved servers mapped to slots 1-3, with the active target marked |
+| `tci 1\|2\|3` | Select a saved server, make it active, and reconnect using the existing Wi-Fi settings; moves it to slot 1 |
 | `wifi [set SSID PASSWORD \| clear]` | Show Wi-Fi SSID/BSSID/RSSI/IP/TX power, or save/clear credentials (USB serial only; reconnects live without rebooting) |
 | `wifi bssid <mac\|auto>` | Pin and save a specific AP BSSID (`aa:bb:cc:dd:ee:ff`) or return to `auto` (reconnects live) |
 | `wifi ip <ip> [mask] [gw] \| dhcp` | Set and save a static IPv4 address (omitted mask/gw inherit current values) or switch to DHCP (reconnects live) |
@@ -288,12 +293,36 @@ directly.
 The `atoms3` environment targets the M5Stack AtomS3 (ESP32-S3, 128x128 color LCD,
 native USB). The LCD replaces the status LEDs; antenna-switch, tuner hardware, and
 LED code are compiled out. Grove pins (`G1`/`G2`) remain free for I2C. Use `dim`
-for backlight brightness (default `128`) and press the screen to toggle pages:
+for backlight brightness (default `128`). Short taps cycle through five pages
+on release, with an immediate redraw:
 
 - **Main page**: TCI and AMP status chips, frequency (MHz / GHz), ham band name,
   AMP PTT mode (orange when withheld, green otherwise), and RX/TX/TUNE/FAULT bar.
 - **Details page**: IP, RSSI, TCI and AMP state, and worst key-down (`Dn`) /
   key-up (`Up`) PTT delays with counts.
+- **TCI server pages 1-3**: One page for each saved server's address and port
+  (or an empty-slot message). Hold the screen for 0.8 seconds from button-down
+  to select that server without waiting for release. The target and history are
+  saved; Wi-Fi settings are unchanged.
+  Connection progress is shown. Success flashes the background green with
+  **Connected** for 0.6 seconds, then shows server details for 1.2 seconds before
+  returning to the main page (not while the button is still held).
+  Failure flashes red with **Connection Failed** for 0.6 seconds, then stays on
+  the server page with the failure reason. A connection attempt times out after
+  20 seconds; connection retries continue in the background, but the failure
+  page remains until you hold to retry or click to leave.
+  If Wi-Fi is down, the page shows the reason (or disconnect reason code)
+  and ignores long presses.
+
+Button polling and display updates run in a dedicated task so network waits do
+not cause missed taps or stretch the result flashes. Server changes are still
+applied by the main control task.
+
+The same numbered history is available in the web Controls page's **TCI server**
+section: use **Show recent** to see the address:port mapping, then **Select**
+with a number from 1 to 3. Selecting or entering a server moves it to slot 1;
+entering a fourth unique server drops the oldest. Existing saved TCI settings
+are retained as the first entry when upgrading.
 
 <img src="docs/atoms3-main-2m.jpg" width="220" alt="AtomS3 main page, 2 m">
 <img src="docs/atoms3-main-23cm.jpg" width="220" alt="AtomS3 main page, 23 cm">

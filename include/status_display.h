@@ -21,10 +21,16 @@ struct Info {
     const char* ip;
     uint8_t brightness; // 0-255
     uint32_t keyDownMaxUs, keyUpMaxUs, keyDownCount, keyUpCount;
+    const char* wifiReason;
+    const char* tciHosts[3];
+    uint16_t tciPorts[3];
 };
 
 void begin();
-// Call every loop pass; redraws at about 10 frames per second and polls the button.
-void update(const Info& info);
+// Call every loop pass to publish status and receive server-selection requests.
+// A dedicated task polls the button every 5 ms and redraws at about 10 frames per second.
+// Returns a requested server slot (1-3), or zero.
+uint8_t update(const Info& info);
+void selectionStarted(bool saved);
 
 }  // namespace statusdisplay

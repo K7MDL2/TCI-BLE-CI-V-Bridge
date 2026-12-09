@@ -77,21 +77,82 @@ static void updateLeds();
 
 static Preferences prefs;  // namespace "rt11" is the original name, kept so saved settings survive
 
+struct TciTarget {
+    String host;
+    uint16_t port = 0;
+};
+static constexpr uint8_t kTciTargets = 3;
+static TciTarget tciTargets[kTciTargets];
+static bool validHost(const char* host);
+
 static void loadTciTarget() {
     prefs.begin("rt11", true);
-    String host = prefs.getString("tci_host", "");
-    const uint16_t port = prefs.getUShort("tci_port", 0);
+    String saved = prefs.getString("tci_recent", "");
+    if (saved.isEmpty()) {
+        const String host = prefs.getString("tci_host", "");
+        const uint16_t port = prefs.getUShort("tci_port", 0);
+        if (host.length() && port) saved = host + ":" + String(port) + "\n";
+    }
     prefs.end();
-    tciConfigured = host.length() && port;
-    if (tciConfigured) tci.setAddress("ws://" + host + ":" + String(port));
+    uint8_t count = 0;
+    while (saved.length() && count < kTciTargets) {
+        const int newline = saved.indexOf('\n');
+        const String entry = newline < 0 ? saved : saved.substring(0, newline);
+        saved = newline < 0 ? String() : saved.substring(newline + 1);
+        const int colon = entry.lastIndexOf(':');
+        const String host = colon > 0 ? entry.substring(0, colon) : String();
+        const String portText = colon > 0 ? entry.substring(colon + 1) : String();
+        char* end = nullptr;
+        const long port = strtol(portText.c_str(), &end, 10);
+        if (!validHost(host.c_str()) || portText.isEmpty() || *end || port < 1 || port > 65535) {
+            Serial.println("ERROR invalid saved TCI history entry");
+            continue;
+        }
+        bool duplicate = false;
+        for (uint8_t i = 0; i < count; ++i)
+            if (tciTargets[i].host.equalsIgnoreCase(host) && tciTargets[i].port == port) duplicate = true;
+        if (!duplicate) {
+            tciTargets[count].host = host;
+            tciTargets[count++].port = static_cast<uint16_t>(port);
+        }
+    }
+    tciConfigured = count > 0;
+    if (tciConfigured) tci.setAddress("ws://" + tciTargets[0].host + ":" + String(tciTargets[0].port));
     else Serial.println("TCI target not set: use 'tci HOST PORT'");
 }
 
 static bool saveTciTarget(const char* host, uint16_t port) {
-    prefs.begin("rt11", false);
-    const bool ok = prefs.putString("tci_host", host) && prefs.putUShort("tci_port", port);
+    TciTarget next[kTciTargets];
+    next[0].host = host;
+    next[0].port = port;
+    uint8_t count = 1;
+    for (const auto& target : tciTargets) {
+        if (count == kTciTargets) break;
+        if (target.port && !(target.host.equalsIgnoreCase(host) && target.port == port))
+            next[count++] = target;
+    }
+    String saved;
+    for (uint8_t i = 0; i < count; ++i)
+        saved += next[i].host + ":" + String(next[i].port) + "\n";
+    if (!prefs.begin("rt11", false)) return false;
+    const bool ok = prefs.putString("tci_recent", saved) == saved.length();
     prefs.end();
+    if (ok)
+        for (uint8_t i = 0; i < kTciTargets; ++i) tciTargets[i] = next[i];
     return ok;
+}
+
+static bool activateTciTarget(const String& host, uint16_t port, Print& out) {
+    if (!saveTciTarget(host.c_str(), port)) {
+        out.println("ERROR could not save TCI target/history to flash");
+        return false;
+    }
+    tciConfigured = true;
+    tci.disconnect();
+    tci.setAddress("ws://" + host + ":" + String(port));
+    if (WiFi.status() == WL_CONNECTED) tci.connect();
+    out.println(WiFi.status() == WL_CONNECTED ? "OK saved; connecting" : "OK saved; waiting for Wi-Fi");
+    return true;
 }
 
 // Wi-Fi credentials: saved in flash with the 'wifi' command (USB serial only); the compile-time
@@ -109,6 +170,33 @@ static bool wifiTxBackoffActive = false;
 static bool wifiTxGaveUp = false;
 static int8_t wifiTxOrigQdbm = 80;
 static volatile uint32_t wifiLinkIssues = 0;
+static volatile uint8_t wifiDisconnectReason = 0;
+
+#if DISPLAY_ENABLED
+static String wifiOfflineReason() {
+    if (wifiSsid.isEmpty()) return "Not configured";
+    switch (wifiDisconnectReason) {
+    case WIFI_REASON_NO_AP_FOUND: return "AP not found";
+    case WIFI_REASON_AUTH_FAIL: return "Auth failed";
+    case WIFI_REASON_AUTH_EXPIRE: return "Auth expired";
+    case WIFI_REASON_ASSOC_EXPIRE: return "AP timed out";
+    case WIFI_REASON_ASSOC_LEAVE: return "AP disconnected";
+    case WIFI_REASON_ASSOC_FAIL: return "AP rejected link";
+    case WIFI_REASON_CONNECTION_FAIL: return "Connect failed";
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: return "Auth timeout";
+    case WIFI_REASON_BEACON_TIMEOUT: return "AP signal lost";
+    default: break;
+    }
+    switch (WiFi.status()) {
+    case WL_NO_SSID_AVAIL: return "AP not found";
+    case WL_CONNECT_FAILED: return "Connect failed";
+    case WL_CONNECTION_LOST: return "Link lost";
+    default:
+        return wifiDisconnectReason ? "Link lost (" + String(wifiDisconnectReason) + ")" : "Connecting...";
+    }
+}
+#endif
 
 static void loadWifi() {
     prefs.begin("rt11", true);
@@ -358,6 +446,7 @@ static void startWifiConnection(bool scanOnBoot) {
         eventRegistered = true;
         WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
             ++wifiLinkIssues;
+            wifiDisconnectReason = info.wifi_sta_disconnected.reason;
             if (logWarnEnabled()) {
                 Serial.printf("Wi-Fi disconnect reason=%u\n", info.wifi_sta_disconnected.reason);
             }
@@ -924,7 +1013,7 @@ static void handleLine(char* line, Print& out) {
             "  reboot                      Restart the device\n"
             "  log [off|error|warn|tci|info]\n"
             "                              Show or set log output (current: %s)\n"
-            "  tci [HOST PORT]             Show or set/save TCI server target\n"
+            "  tci [HOST PORT|list|1-3]    Show, set/save, or select a recent TCI server\n"
             "  wifi [set SSID PASS|clear]  Show or set/clear Wi-Fi (USB serial only)\n"
             "  wifi bssid <mac|auto>       Pin/save AP BSSID or auto\n"
             "  wifi ip <ip> [mask] [gw]    Set/save static IPv4 (or 'wifi ip dhcp')\n"
@@ -1115,24 +1204,33 @@ static void handleLine(char* line, Print& out) {
         }
         return;
     } else if (!strcmp(command, "tci") && !extra) {
-        if (arg) {
+        if (arg && !arg2 && strcmp(arg, "list")) {
+            if (strlen(arg) != 1 || arg[0] < '1' || arg[0] > '3') {
+                out.println("ERROR usage: tci [HOST PORT|list|1-3]");
+                return;
+            }
+            const auto target = tciTargets[arg[0] - '1'];
+            if (!target.port) {
+                out.println("ERROR no TCI server saved in that slot");
+                return;
+            }
+            if (!activateTciTarget(target.host, target.port, out)) return;
+        } else if (arg && arg2) {
             char* end = nullptr;
             const long port = arg2 ? strtol(arg2, &end, 10) : 0;
             if (!arg2 || *end || port < 1 || port > 65535 || !validHost(arg)) {
                 out.println("ERROR usage: tci HOST PORT");
                 return;
             }
-            if (!saveTciTarget(arg, static_cast<uint16_t>(port))) {
-                out.println("ERROR could not save to flash");
-                return;
-            }
-            tciConfigured = true;
-            tci.disconnect();
-            tci.setAddress(String("ws://") + arg + ":" + String(port));
-            if (WiFi.status() == WL_CONNECTED) tci.connect();
-            out.println("OK saved; reconnecting");
+            if (!activateTciTarget(String(arg), static_cast<uint16_t>(port), out)) return;
         }
         out.printf("TCI target %s\n", tciConfigured ? tci.getAddress().c_str() : "(not set)");
+        for (uint8_t i = 0; i < kTciTargets; ++i) {
+            if (tciTargets[i].port)
+                out.printf("  %u: %s:%u%s\n", i + 1, tciTargets[i].host.c_str(), tciTargets[i].port,
+                           i == 0 ? " (active)" : "");
+            else out.printf("  %u: (empty)\n", i + 1);
+        }
         return;
     } else if (!extra && !strcmp(command, "power") && arg && !arg2) {
         if (!strcmp(arg, "on")) accepted = sim.setPower(true);
@@ -1384,7 +1482,17 @@ static void updateLeds() {
 #else
     info.freqHz = antennaFrequencyHz;
 #endif
-    statusdisplay::update(info);
+    const String wifiReason = info.wifiUp ? String() : wifiOfflineReason();
+    info.wifiReason = wifiReason.c_str();
+    for (uint8_t i = 0; i < kTciTargets; ++i) {
+        info.tciHosts[i] = tciTargets[i].host.c_str();
+        info.tciPorts[i] = tciTargets[i].port;
+    }
+    const uint8_t selected = statusdisplay::update(info);
+    if (selected) {
+        const auto target = tciTargets[selected - 1];
+        statusdisplay::selectionStarted(activateTciTarget(target.host, target.port, Serial));
+    }
 #endif
 #if LEDS_ENABLED
     if (ledTestActive) {
@@ -1794,7 +1902,8 @@ const G=[
  ['antenna','antenna','Frequency to antenna output selection'],
  ['help','help','Console help text']]],
 ['TCI server',[
- ['Show','tci','Current TCI target'],
+ ['Show recent','tci list','Last 3 unique host:port combinations, numbered 1-3; slot 1 is active'],
+ ['Select','tci {}','Select a number from Show recent; saved and moved to slot 1',['1-3']],
  ['Set','tci {} {}','Host and port, saved to flash',['host','port']]]],
 ['Wi-Fi',[
  ['Status','wifi','Show SSID, BSSID, RSSI, IP mode, and TX power'],
@@ -2125,6 +2234,7 @@ void loop() {
     if (connected != wifiWasConnected) {
         wifiWasConnected = connected;
         if (connected) {
+            wifiDisconnectReason = 0;
             Serial.printf("Wi-Fi connected: %s\n", WiFi.localIP().toString().c_str());
             if (tciConfigured) tci.connect();
 #if SIM_TCP_ENABLED
