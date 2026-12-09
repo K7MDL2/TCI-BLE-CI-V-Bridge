@@ -23,6 +23,7 @@ struct Info {
     uint32_t keyDownMaxUs, keyUpMaxUs, keyDownCount, keyUpCount;
     const char* wifiReason;
     const char* tciHosts[3];
+    const char* tciNames[3];
     uint16_t tciPorts[3];
 };
 

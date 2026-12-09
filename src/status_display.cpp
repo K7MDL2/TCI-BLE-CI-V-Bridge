@@ -27,6 +27,7 @@ uint32_t selectionTime = 0;
 bool resultFlash = false;
 uint32_t resultFlashTime = 0;
 String selectedHost;
+String selectedName;
 uint16_t selectedPort = 0;
 
 struct Snapshot {
@@ -34,6 +35,7 @@ struct Snapshot {
     char ip[16];
     char wifiReason[64];
     char hosts[3][64];
+    char names[3][11];
     char ampPttMode[8];
     uint32_t selectionReply;
     bool selectionSaved;
@@ -56,7 +58,10 @@ void displayTask(void*) {
         snapshot.info.ip = snapshot.ip;
         snapshot.info.wifiReason = snapshot.wifiReason;
         snapshot.info.ampPttMode = snapshot.ampPttMode[0] ? snapshot.ampPttMode : nullptr;
-        for (uint8_t i = 0; i < 3; ++i) snapshot.info.tciHosts[i] = snapshot.hosts[i];
+        for (uint8_t i = 0; i < 3; ++i) {
+            snapshot.info.tciHosts[i] = snapshot.hosts[i];
+            snapshot.info.tciNames[i] = snapshot.names[i];
+        }
         if (snapshot.selectionReply != lastReply) {
             lastReply = snapshot.selectionReply;
             applySelectionReply(snapshot.selectionSaved);
@@ -95,12 +100,22 @@ void drawResult() {
     canvas.setTextSize(1);
 }
 
-void chip(int x, int w, const char* label, uint16_t color) {
-    canvas.fillRoundRect(x, 2, w, 20, 4, color);
+void chip(int x, int w, const char* label, uint16_t color, const char* name = nullptr) {
+    canvas.fillRoundRect(x, 2, w, 38, 4, color);
     canvas.setTextColor(color == TFT_YELLOW ? TFT_BLACK : TFT_WHITE, color);
     canvas.setTextDatum(middle_center);
     canvas.setFont(&fonts::Font2);
-    canvas.drawString(label, x + w / 2, 12);
+    canvas.drawString(label, x + w / 2, name ? 12 : 21);
+    if (name) {
+        float size = 1;
+        while (size > 0.5f) {
+            canvas.setTextSize(size);
+            if (canvas.textWidth(name) <= w - 4) break;
+            size -= 0.05f;
+        }
+        canvas.drawString(name, x + w / 2, 29);
+        canvas.setTextSize(1);
+    }
 }
 
 struct Band {
@@ -149,11 +164,11 @@ void drawFrequency(uint64_t hz) {
     }
     canvas.setTextColor(TFT_CYAN, kBg);
     canvas.setTextDatum(middle_center);
-    canvas.drawString(text, kSize / 2, 38);
+    canvas.drawString(text, kSize / 2, 57);
     canvas.setTextSize(1);
     canvas.setFont(&fonts::Font4);
     canvas.setTextColor(TFT_YELLOW, kBg);
-    canvas.drawString(bandName(hz), kSize / 2, 62);
+    canvas.drawString(bandName(hz), kSize / 2, 85);
 }
 
 // Bottom bar: solid red while transmitting or tuning, flashing red on a fault, otherwise RX.
@@ -161,28 +176,20 @@ void drawTxBar(const Info& info) {
     const bool flash = (millis() / 250) % 2 == 0;
     const bool red = info.fault ? flash : (info.tx || info.tune);
     const char* label = info.fault ? "FAULT" : info.tune ? "TUNE" : info.tx ? "TX" : "RX";
-    canvas.fillRoundRect(2, 88, kSize - 4, 38, 6, red ? TFT_RED : 0x2104);
+    canvas.fillRoundRect(2, 100, kSize - 4, 26, 6, red ? TFT_RED : 0x2104);
     canvas.setTextColor(red ? TFT_WHITE : TFT_GREEN, red ? TFT_RED : 0x2104);
     canvas.setTextDatum(middle_center);
     canvas.setFont(&fonts::Font4);
-    canvas.drawString(label, kSize / 2, 107);
+    canvas.setTextSize(0.9f);
+    canvas.drawString(label, kSize / 2, 115);
+    canvas.setTextSize(1);
 }
 
 void drawMain(const Info& info) {
-    chip(2, 60, "TCI", !info.wifiUp ? TFT_RED : info.tciUp ? TFT_DARKGREEN : TFT_YELLOW);
+    chip(2, 60, "TCI", !info.wifiUp ? TFT_RED : info.tciUp ? TFT_DARKGREEN : TFT_YELLOW,
+         info.tciNames[0][0] ? info.tciNames[0] : "(unnamed)");
     chip(66, 60, "AMP", !info.bleEnabled ? TFT_DARKGREY : info.bleUp ? TFT_DARKGREEN : TFT_YELLOW);
     drawFrequency(info.freqHz);
-    if (info.ampPttMode) {
-        static const struct { const char* key; const char* text; } kModes[] = {
-            {"off", "AMP PTT: OFF"}, {"on", "AMP PTT: ON"}, {"vhf", "AMP PTT: VHF ONLY"}, {"hf", "AMP PTT: HF ONLY"}};
-        const char* text = kModes[3].text;
-        for (const auto& m : kModes)
-            if (!strcmp(m.key, info.ampPttMode)) text = m.text;
-        canvas.setFont(&fonts::Font2);
-        canvas.setTextColor(info.ampPttBlocked ? TFT_RED : 0xFC60 /* dark orange */, kBg);
-        canvas.setTextDatum(middle_center);
-        canvas.drawString(text, kSize / 2, 80);
-    }
     drawTxBar(info);
 }
 
@@ -234,46 +241,55 @@ void drawServer(const Info& info) {
     const bool busy = selection != Selection::Idle;
     const char* host = busy ? selectedHost.c_str() : info.tciHosts[slot];
     const uint16_t port = busy ? selectedPort : info.tciPorts[slot];
-    centered(2, "TCI server " + String(slot + 1), TFT_YELLOW);
-    centered(24, port ? String(host) : "(empty)", TFT_WHITE);
-    centered(42, port ? "Port " + String(port) : "Set via console/web", TFT_LIGHTGREY);
+    const char* name = busy ? selectedName.c_str() : info.tciNames[slot];
+    centered(0, "TCI " + String(slot + 1) + ": " + (name[0] ? name : "(unnamed)"), TFT_YELLOW);
+    centered(18, port ? String(host) : "(empty)", TFT_WHITE);
+    centered(36, port ? "Port " + String(port) : "Set via console/web", TFT_LIGHTGREY);
+    if (info.ampPttMode) {
+        static const struct { const char* key; const char* text; } kModes[] = {
+            {"off", "AMP PTT: OFF"}, {"on", "AMP PTT: ON"}, {"vhf", "AMP PTT: VHF ONLY"}, {"hf", "AMP PTT: HF ONLY"}};
+        const char* text = kModes[3].text;
+        for (const auto& mode : kModes)
+            if (!strcmp(mode.key, info.ampPttMode)) text = mode.text;
+        centered(54, text, info.ampPttBlocked ? TFT_RED : 0xFC60);
+    }
     if (!info.wifiUp) {
-        centered(64, "Wi-Fi disconnected", TFT_RED);
-        centered(82, info.wifiReason, TFT_RED);
+        centered(72, "Wi-Fi disconnected", TFT_RED);
+        centered(90, info.wifiReason, TFT_RED);
         centered(106, "Selection disabled", TFT_LIGHTGREY);
     } else {
         switch (selection) {
         case Selection::Pending:
-            centered(66, "Selecting...", TFT_YELLOW);
+            centered(72, "Selecting...", TFT_YELLOW);
             break;
         case Selection::Connecting:
-            centered(66, "Connecting...", TFT_YELLOW);
-            centered(86, String((millis() - selectionTime) / 1000) + " seconds", TFT_WHITE);
+            centered(72, "Connecting...", TFT_YELLOW);
+            centered(90, String((millis() - selectionTime) / 1000) + " seconds", TFT_WHITE);
             break;
         case Selection::Connected:
-            centered(66, "TCI connected", TFT_GREEN);
-            centered(86, "Returning home...", TFT_WHITE);
+            centered(72, "TCI connected", TFT_GREEN);
+            centered(90, "Returning home...", TFT_WHITE);
             break;
         case Selection::Timeout:
-            centered(64, "Connection timeout", TFT_RED);
-            centered(82, "Retrying in background", TFT_LIGHTGREY);
+            centered(72, "Connection timeout", TFT_RED);
+            centered(90, "Retrying in background", TFT_LIGHTGREY);
             centered(106, "Hold to retry", TFT_WHITE);
             break;
         case Selection::SaveFailed:
-            centered(66, "Flash save failed", TFT_RED);
+            centered(72, "Flash save failed", TFT_RED);
             centered(106, "Hold to retry", TFT_WHITE);
             break;
         case Selection::WifiFailed:
-            centered(66, "Wi-Fi link was lost", TFT_RED);
+            centered(72, "Wi-Fi link was lost", TFT_RED);
             centered(106, "Hold to retry", TFT_WHITE);
             break;
         case Selection::LinkFailed:
-            centered(66, "TCI link was lost", TFT_RED);
+            centered(72, "TCI link was lost", TFT_RED);
             centered(106, "Hold to retry", TFT_WHITE);
             break;
         default:
-            centered(66, slot == 0 && port ? "Active target" : "Recent server", TFT_CYAN);
-            centered(86, "Click: next page", TFT_LIGHTGREY);
+            centered(72, slot == 0 && port ? "Active target" : "Recent server", TFT_CYAN);
+            centered(90, "Click: next page", TFT_LIGHTGREY);
             if (port) centered(106, "Hold: select", TFT_WHITE);
             break;
         }
@@ -331,6 +347,7 @@ uint8_t updateScreen(const Info& info) {
         selection != Selection::Pending && selection != Selection::Connecting && selection != Selection::Connected) {
         requested = page - 1;
         selectedHost = info.tciHosts[page - 2];
+        selectedName = info.tciNames[page - 2];
         selectedPort = info.tciPorts[page - 2];
     }
     if (resultFlash) {
@@ -389,8 +406,10 @@ uint8_t update(const Info& info) {
     snprintf(snapshot.ip, sizeof(snapshot.ip), "%s", info.ip ? info.ip : "");
     snprintf(snapshot.wifiReason, sizeof(snapshot.wifiReason), "%s", info.wifiReason ? info.wifiReason : "");
     snprintf(snapshot.ampPttMode, sizeof(snapshot.ampPttMode), "%s", info.ampPttMode ? info.ampPttMode : "");
-    for (uint8_t i = 0; i < 3; ++i)
+    for (uint8_t i = 0; i < 3; ++i) {
         snprintf(snapshot.hosts[i], sizeof(snapshot.hosts[i]), "%s", info.tciHosts[i] ? info.tciHosts[i] : "");
+        snprintf(snapshot.names[i], sizeof(snapshot.names[i]), "%s", info.tciNames[i] ? info.tciNames[i] : "");
+    }
     snapshot.selectionReply = selectionReply;
     snapshot.selectionSaved = selectionSaved;
     xQueueOverwrite(infoQueue, &snapshot);

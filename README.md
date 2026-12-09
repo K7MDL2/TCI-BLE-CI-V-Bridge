@@ -154,6 +154,7 @@ keep periodic logs from scrolling menus off screen.
 | `tci [HOST PORT]` | Show or set the TCI server (saved to flash; typical ports: SDRoxide/deskHPSDR `40005`, Thetis `40002`, DigiBridge `50001`). Remembers the last 3 unique host:port combinations, most recent first |
 | `tci list` | Show the saved servers mapped to slots 1-3, with the active target marked |
 | `tci 1\|2\|3` | Select a saved server, make it active, and reconnect using the existing Wi-Fi settings; moves it to slot 1 |
+| `tci name NUMBER NAME` | Set and save a rig name for slot 1-3 without reconnecting. Names allow spaces, max 10 printable ASCII characters (no `\|`); e.g. `tci name 1 Hermes HL2` |
 | `wifi [set SSID PASSWORD \| clear]` | Show Wi-Fi SSID/BSSID/RSSI/IP/TX power, or save/clear credentials (USB serial only; reconnects live without rebooting) |
 | `wifi bssid <mac\|auto>` | Pin and save a specific AP BSSID (`aa:bb:cc:dd:ee:ff`) or return to `auto` (reconnects live) |
 | `wifi ip <ip> [mask] [gw] \| dhcp` | Set and save a static IPv4 address (omitted mask/gw inherit current values) or switch to DHCP (reconnects live) |
@@ -296,12 +297,13 @@ LED code are compiled out. Grove pins (`G1`/`G2`) remain free for I2C. Use `dim`
 for backlight brightness (default `128`). Short taps cycle through five pages
 on release, with an immediate redraw:
 
-- **Main page**: TCI and AMP status chips, frequency (MHz / GHz), ham band name,
-  AMP PTT mode (orange when withheld, green otherwise), and RX/TX/TUNE/FAULT bar.
+- **Main page**: Taller TCI and AMP status chips, with the active rig name below
+  the TCI label, frequency (MHz / GHz), ham band name, and a compact RX/TX/TUNE/FAULT bar.
 - **Details page**: IP, RSSI, TCI and AMP state, and worst key-down (`Dn`) /
   key-up (`Up`) PTT delays with counts.
 - **TCI server pages 1-3**: One page for each saved server's address and port
-  (or an empty-slot message). Hold the screen for 0.8 seconds from button-down
+  (or an empty-slot message), with its rig name above the address and the AMP PTT
+  mode (orange normally, red when withheld). Hold the screen for 0.8 seconds from button-down
   to select that server without waiting for release. The target and history are
   saved; Wi-Fi settings are unchanged.
   Connection progress is shown. Success flashes the background green with
@@ -323,6 +325,11 @@ section: use **Show recent** to see the address:port mapping, then **Select**
 with a number from 1 to 3. Selecting or entering a server moves it to slot 1;
 entering a fourth unique server drops the oldest. Existing saved TCI settings
 are retained as the first entry when upgrading.
+Use **Name rig** or `tci name NUMBER NAME` to assign a persistent name of up to
+10 characters. Custom names follow their server when the history reorders.
+Entries without a custom name show **Rig #1**, **Rig #2**, or **Rig #3**
+according to their current slot. Console and web lists show the name before the
+address and port.
 
 <img src="docs/atoms3-main-2m.jpg" width="220" alt="AtomS3 main page, 2 m">
 <img src="docs/atoms3-main-23cm.jpg" width="220" alt="AtomS3 main page, 23 cm">

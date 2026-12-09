@@ -79,11 +79,33 @@ static Preferences prefs;  // namespace "rt11" is the original name, kept so sav
 
 struct TciTarget {
     String host;
+    String name;
     uint16_t port = 0;
 };
 static constexpr uint8_t kTciTargets = 3;
 static TciTarget tciTargets[kTciTargets];
+static const char* const kDefaultRigNames[] = {"Rig #1", "Rig #2", "Rig #3"};
+static const char* tciRigName(uint8_t slot) {
+    return tciTargets[slot].name.length() ? tciTargets[slot].name.c_str() : kDefaultRigNames[slot];
+}
 static bool validHost(const char* host);
+static bool validRigName(const String& name) {
+    if (name.isEmpty() || name.length() > 10) return false;
+    for (size_t i = 0; i < name.length(); ++i)
+        if (name[i] < 32 || name[i] > 126 || name[i] == '|') return false;
+    return true;
+}
+
+static bool saveTciHistory(const TciTarget* targets) {
+    String saved;
+    for (uint8_t i = 0; i < kTciTargets; ++i)
+        if (targets[i].port)
+            saved += targets[i].host + ":" + String(targets[i].port) + "|" + targets[i].name + "\n";
+    if (!prefs.begin("rt11", false)) return false;
+    const bool ok = prefs.putString("tci_recent", saved) == saved.length();
+    prefs.end();
+    return ok;
+}
 
 static void loadTciTarget() {
     prefs.begin("rt11", true);
@@ -97,8 +119,15 @@ static void loadTciTarget() {
     uint8_t count = 0;
     while (saved.length() && count < kTciTargets) {
         const int newline = saved.indexOf('\n');
-        const String entry = newline < 0 ? saved : saved.substring(0, newline);
+        String entry = newline < 0 ? saved : saved.substring(0, newline);
         saved = newline < 0 ? String() : saved.substring(newline + 1);
+        const int separator = entry.indexOf('|');
+        String name = separator < 0 ? String() : entry.substring(separator + 1);
+        if (separator >= 0) entry = entry.substring(0, separator);
+        if (name.length() && !validRigName(name)) {
+            Serial.println("ERROR invalid saved TCI rig name");
+            name = "";
+        }
         const int colon = entry.lastIndexOf(':');
         const String host = colon > 0 ? entry.substring(0, colon) : String();
         const String portText = colon > 0 ? entry.substring(colon + 1) : String();
@@ -113,6 +142,7 @@ static void loadTciTarget() {
             if (tciTargets[i].host.equalsIgnoreCase(host) && tciTargets[i].port == port) duplicate = true;
         if (!duplicate) {
             tciTargets[count].host = host;
+            tciTargets[count].name = name;
             tciTargets[count++].port = static_cast<uint16_t>(port);
         }
     }
@@ -127,16 +157,11 @@ static bool saveTciTarget(const char* host, uint16_t port) {
     next[0].port = port;
     uint8_t count = 1;
     for (const auto& target : tciTargets) {
-        if (count == kTciTargets) break;
-        if (target.port && !(target.host.equalsIgnoreCase(host) && target.port == port))
+        if (target.host.equalsIgnoreCase(host) && target.port == port) next[0].name = target.name;
+        else if (target.port && count < kTciTargets)
             next[count++] = target;
     }
-    String saved;
-    for (uint8_t i = 0; i < count; ++i)
-        saved += next[i].host + ":" + String(next[i].port) + "\n";
-    if (!prefs.begin("rt11", false)) return false;
-    const bool ok = prefs.putString("tci_recent", saved) == saved.length();
-    prefs.end();
+    const bool ok = saveTciHistory(next);
     if (ok)
         for (uint8_t i = 0; i < kTciTargets; ++i) tciTargets[i] = next[i];
     return ok;
@@ -927,6 +952,7 @@ static bool validHost(const char* host) {
 }
 
 static void handleLine(char* line, Print& out) {
+    const String originalLine(line);
     char* save = nullptr;
     const char* command = strtok_r(line, " \t", &save);
     const char* arg = strtok_r(nullptr, " \t", &save);
@@ -1014,6 +1040,7 @@ static void handleLine(char* line, Print& out) {
             "  log [off|error|warn|tci|info]\n"
             "                              Show or set log output (current: %s)\n"
             "  tci [HOST PORT|list|1-3]    Show, set/save, or select a recent TCI server\n"
+            "  tci name NUMBER NAME       Name a saved server (max 10 characters)\n"
             "  wifi [set SSID PASS|clear]  Show or set/clear Wi-Fi (USB serial only)\n"
             "  wifi bssid <mac|auto>       Pin/save AP BSSID or auto\n"
             "  wifi ip <ip> [mask] [gw]    Set/save static IPv4 (or 'wifi ip dhcp')\n"
@@ -1203,8 +1230,32 @@ static void handleLine(char* line, Print& out) {
                        wifiTxPowerAuto ? "auto" : "manual, saved", qdbm);
         }
         return;
-    } else if (!strcmp(command, "tci") && !extra) {
-        if (arg && !arg2 && strcmp(arg, "list")) {
+    } else if (!strcmp(command, "tci")) {
+        if (arg && !strcmp(arg, "name")) {
+            String name = extra ? originalLine.substring(extra - line) : String();
+            name.trim();
+            if (!arg2 || strlen(arg2) != 1 || arg2[0] < '1' || arg2[0] > '3' || !validRigName(name)) {
+                out.println("ERROR usage: tci name NUMBER NAME (1-10 printable ASCII characters, no '|')");
+                return;
+            }
+            const uint8_t slot = arg2[0] - '1';
+            if (!tciTargets[slot].port) {
+                out.println("ERROR no TCI server saved in that slot");
+                return;
+            }
+            TciTarget next[kTciTargets];
+            for (uint8_t i = 0; i < kTciTargets; ++i) next[i] = tciTargets[i];
+            next[slot].name = name;
+            if (!saveTciHistory(next)) {
+                out.println("ERROR could not save rig name to flash");
+                return;
+            }
+            tciTargets[slot].name = name;
+            out.println("OK rig name saved");
+        } else if (extra) {
+            out.println("ERROR usage: tci [HOST PORT|list|1-3] or tci name NUMBER NAME");
+            return;
+        } else if (arg && !arg2 && strcmp(arg, "list")) {
             if (strlen(arg) != 1 || arg[0] < '1' || arg[0] > '3') {
                 out.println("ERROR usage: tci [HOST PORT|list|1-3]");
                 return;
@@ -1224,10 +1275,13 @@ static void handleLine(char* line, Print& out) {
             }
             if (!activateTciTarget(String(arg), static_cast<uint16_t>(port), out)) return;
         }
-        out.printf("TCI target %s\n", tciConfigured ? tci.getAddress().c_str() : "(not set)");
+        out.printf("TCI target %s %s\n", tciConfigured ? tciRigName(0) : "",
+                   tciConfigured ? tci.getAddress().c_str() : "(not set)");
         for (uint8_t i = 0; i < kTciTargets; ++i) {
             if (tciTargets[i].port)
-                out.printf("  %u: %s:%u%s\n", i + 1, tciTargets[i].host.c_str(), tciTargets[i].port,
+                out.printf("  %u: %s %s:%u%s\n", i + 1,
+                           tciRigName(i),
+                           tciTargets[i].host.c_str(), tciTargets[i].port,
                            i == 0 ? " (active)" : "");
             else out.printf("  %u: (empty)\n", i + 1);
         }
@@ -1486,6 +1540,7 @@ static void updateLeds() {
     info.wifiReason = wifiReason.c_str();
     for (uint8_t i = 0; i < kTciTargets; ++i) {
         info.tciHosts[i] = tciTargets[i].host.c_str();
+        info.tciNames[i] = tciRigName(i);
         info.tciPorts[i] = tciTargets[i].port;
     }
     const uint8_t selected = statusdisplay::update(info);
@@ -1904,6 +1959,7 @@ const G=[
 ['TCI server',[
  ['Show recent','tci list','Last 3 unique host:port combinations, numbered 1-3; slot 1 is active'],
  ['Select','tci {}','Select a number from Show recent; saved and moved to slot 1',['1-3']],
+ ['Name rig','tci name {} {}','Name a saved slot without reconnecting (max 10 characters; spaces allowed)',['1-3','rig name']],
  ['Set','tci {} {}','Host and port, saved to flash',['host','port']]]],
 ['Wi-Fi',[
  ['Status','wifi','Show SSID, BSSID, RSSI, IP mode, and TX power'],
@@ -1973,13 +2029,17 @@ for(const [title,items] of G){
   const f=document.createElement('form'),b=document.createElement('button'),d=document.createElement('span');
   b.textContent=label;d.textContent=desc;if(desc.startsWith('DEFAULT.')){d.style.fontWeight='bold';d.style.color='#060'}f.appendChild(b);
   const inputs=fields.map(p=>{const i=document.createElement('input');
-   i.placeholder=p;if(secret)i.type='password';f.appendChild(i);return i});
+   i.placeholder=p;if(tpl==='tci name {} {}'&&p==='rig name')i.maxLength=10;
+   if(secret)i.type='password';f.appendChild(i);return i});
   f.appendChild(d);
   f.onsubmit=async e=>{e.preventDefault();
    let c=tpl;
    for(const i of inputs){const v=i.value.trim();
-    if(!v||/\s/.test(v)){out.textContent='Fill in '+i.placeholder+' (no spaces)';return}
-    c=c.replace('{}',v)}
+    const rigName=tpl==='tci name {} {}'&&i.placeholder==='rig name';
+    if(!v||(!rigName&&/\s/.test(v))){out.textContent='Fill in '+i.placeholder+(rigName?'':' (no spaces)');return}
+    if(rigName&&(v.length>10||/[^\x20-\x7e]|\|/.test(v))){
+     out.textContent='Rig name: 1-10 printable ASCII characters, no |';return}
+    c=c.replace('{}',()=>v)}
    if(confirmFirst&&!confirm('Send "'+c+'"?'))return;
    out.textContent='$ '+(secret?tpl.split(' ')[0]+' ...':c)+'\n...';
    try{const r=await fetch('/cmd',{method:'POST',body:new URLSearchParams({c})});
