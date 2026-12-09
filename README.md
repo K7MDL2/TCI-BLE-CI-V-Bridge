@@ -70,10 +70,10 @@ USB-Serial/JTAG (`115200` baud).
 Each GitHub release provides `atoms3-vX.Y-factory.bin` (bootloader, partition
 table, and app in one image) for the M5Stack AtomS3 — no toolchain required:
 
-Latest: [v1.5](https://github.com/K7MDL2/TCI-BLE-CI-V-Bridge/releases/tag/v1.5).
+Latest: [v1.5.1](https://github.com/K7MDL2/TCI-BLE-CI-V-Bridge/releases/tag/v1.5.1).
 
 ```bash
-python -m esptool --chip esp32s3 --port COMx write_flash 0x0 atoms3-v1.5-factory.bin
+python -m esptool --chip esp32s3 --port COMx write_flash 0x0 atoms3-v1.5.1-factory.bin
 ```
 
 `atoms3-vX.Y-app.bin` is the application alone (offset `0x10000`) for updating a
