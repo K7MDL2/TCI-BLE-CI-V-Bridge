@@ -2,7 +2,11 @@
 
 # TCI-BLE-CI-V-Bridge
 
-**TCI-BLE-CI-V-Bridge** is a compact, radio-independent **ESP32-S3** bridge that follows your SDR software over **TCI (Transceiver Control Interface)** and automates shack accessories over **Bluetooth LE (BLE)** and **GPIO** — no serial or PTT cables required between your PC and amplifier.  
+**TCI-BLE-CI-V-Bridge** is a compact, radio-independent **ESP32-S3** bridge that follows your SDR software over **TCI (Transceiver Control Interface)** and automates shack accessories over **Bluetooth LE (BLE)**, **websockets** and **GPIO** — no serial or PTT cables required between your PC and amplifier and (optional) tuner.  GPIO is available for wired band decoder and PTT control.
+
+Supported Hardware:
+- Amplifiers - Xiegu GPA-100 via BT
+- Tuners ATR-1000 auto-tuner via websocket.  Code exists for LDG RT-11 remote tuner (no memories) but has not been tested and is not used.
 
 If you use the GPIO and appropriate buffering, this can also do antenna and/or transverter switching and wired PTT (PTT breakout) for each band.  There are up to 3 transceiver connections possible, selected on the console, web page, or the AtomS3 pushbutton screen.  This is handy if you are running a SDR app on multiple computers and the SDR (or a networked radio like the IC-705 controlled with sdroxide app) is network connected.  If you have an RF switch (maybe controlled by the GPIO) you can also share the amplifier with multiple radios. A future change could have band patterns per radio to better support multiple rigs and still select a HF antenna per band.
 
@@ -27,7 +31,7 @@ In the above example I could just wire PTT for VHF and HF bands HL2 IO Board and
 
 ## Purpose & Use Cases
 
-- **Cable-free Xiegu GPA-100 band following & PTT**: Connects over BLE (CI-V) to a Xiegu GPA-100 RF amplifier so it automatically tracks band changes (including split operation) and keys/unkeys directly from TCI.
+- **Cable-free Xiegu GPA-100 HF amplifier and ATR-1000 Tuner band following & PTT**: Connects over BLE (CI-V) to a Xiegu GPA-100 RF amplifier, and over websockets to a ATR-1000 auto-tuner so it automatically tracks band changes (including split operation) and keys/unkeys directly from TCI.
 - **Works with any TCI-capable SDR or radio bridge**: Tested with **SDRoxide**, **deskHPSDR**, and **Thetis**, and pairs naturally with [DigiBridge](https://github.com/K7MDL2/DigiBridge) for conventional analog/CAT radios.
 - **HF + VHF/UHF/Transverter station automation**: Configurable `amp pttmode` (`hf`, `vhf`, `on`, `off`) lets the GPA-100 handle HF while a transverter or separate VHF/UHF path uses dedicated GPIO PTT and antenna-switch band outputs (up to 122 GHz).
 - **Tiny footprint or full I/O**: Runs on a tiny **M5Stack AtomS3** (built-in color LCD showing live status — press the screen to cycle pages) for pure BLE control, or on an **ESP32-S3 DevKitC** with buffered GPIO outputs for coax antenna switches and optional tuner control.
@@ -37,12 +41,13 @@ In the above example I could just wire PTT for VHF and HF bands HL2 IO Board and
 ## Key Features
 
 - **Xiegu GPA-100 BLE (CI-V) Client**: Emulates an IC-705 CI-V controller (`0xE0`/`0xA4`) over BLE service `0xFFE0`/`0xFFE1`, with split-aware `tx_frequency` tracking, frequency-gated BLE PTT, PTT latency telemetry, non-blocking BLE scanning (`amp scan` / `amp scan list`), and stepped reconnect backoff that pauses during active TX.
+- **ATR-1000 Antenna Tuner (websocket) Client**: Removes need for a PC client app to send band, frequency and/or memories to set the tuner L/C values per band.  This tuner does not today (as of 2.0 alpha firmware) sense RF.  It does accept voltages or other signals on the front panel ext jack for Icom, Yaesu and others.  I am using Yaesu model setting which reads the frequency sent over the network.  The tuner V2.0alpha (Dev 11, 2026) firmware does not appear to use the frequency or band data it receives to recall LC values, it seems to only use it to load cal tables for each band.  I assume this is a bug.  hene and if future firmware fixes it, it should just work and can turn off memory mode.  For now, Memory Mode must be enabled.  I tell the tuner to load a memory (stored LC values for a given frequency).  The memory frequency (also its label) closest to the radio's VFO frequency (received over TCI) is selected.  PTT to the amplifier is blocked until the tuner update is confirmed to prevent high power RF damage to the relays.
 - **Configurable Antenna Switch Outputs**: Split-aware frequency-to-output mapping (parallel or 4-bit encoded, up to 32 custom bands up to 122 GHz, per-line polarity) editable live via the Web UI.
 - **Authenticated LAN Web UI**: Clean, mobile-friendly status, quick controls, and antenna-switch editor protected by HTTP Basic Auth with a random-salt 1000-round `SHA-256` hash in flash (fail-closed until configured via USB serial `web auth`).
 - **Interactive Serial & TCP Console**: `>` prompt with echo/backspace, formatted `help` menu, `log [off|error|warn|tci|info]` verbosity presets, and non-blocking auth rate limiting.
 - **Resilient Wi-Fi Configuration**: Persistent SSID/password, AP BSSID pinning (`wifi bssid`), static IPv4 or DHCP (`wifi ip`), and Wi-Fi TX power control with automatic close-range backoff (`wifi txpower <2-20|auto>`).
 - **Three Saved TCI Servers**: Persistent, most-recent-first server history selectable by console, web controls, or AtomS3 long press, with connection-result flashes and responsive button handling independent of network waits.
-- **Optional Tuner Control (In Development)**: Off by default (`tuner enable`); currently targets LDG RT-11 DB-9 tune/bypass signaling (paused while evaluating TCI-compatible tuners such as the ATR-1000).
+- **Optional RT-11 Tuner Control (In Development)**: Off by default (`tuner enable`); currently targets LDG RT-11 DB-9 tune/bypass signaling.  This is on hold in favor of development for the ATR-1000.
 
 ---
 
@@ -55,10 +60,11 @@ In the above example I could just wire PTT for VHF and HF bands HL2 IO Board and
 | **ESP32-S3 DevKitC & M5Stack AtomS3** | **Working** | AtomS3 uses built-in LCD; DevKitC supports status LEDs and buffered GPIOs |
 | **Web UI & Serial/TCP Console** | **Working** | Salted SHA-256 login (USB-serial setup), live status, controls, and log levels |
 | **Antenna switch outputs & Web editor** | **Working** | Selected outputs hardware-tested; check external 3.3 V driver wiring before use |
+| **ATR-1000 tuner control (websockets)** | **Working** | Optional, disabled by default.  Uses memory mode only as of Dec 11, 2026 firmware v2.0alpha |
 | **LDG RT-11 tuner control (DB-9)** | **In dev (off)** | Optional, disabled by default; simulation + bench code only |
 | **FWD/REV power ADC & SWR protection** | **Planned** | Not yet implemented |
 
-Everything except tuning is ready for daily use. The **tune feature is disabled by
+Everything except RT-11 tuning is ready for daily use. The **RT-11 tune feature is disabled by
 default** (`tuner enable` to opt in, saved in flash). Do not rely on tuner simulation
 code for RF protection, and always use external drivers on ESP32 3.3 V GPIOs.
 
@@ -109,7 +115,10 @@ tci HOST PORT
 amp scan
 amp scan list
 amp addr NUMBER
+atr host IP_ADDRESS
+atr enable
 ```
+Use the atr commands only if you have a ATR-1000 tuner.
 
 - **Salted SHA-256 Login (No Default Password)**: The web UI and TCP console are
   protected by a custom username (`1–32` chars, no `:`) and password (`6–63` chars,
@@ -141,7 +150,7 @@ and open `http://<board IP>/` in a browser on your LAN. The UI provides:
   and a console command box.
 - **Controls (`/control`)**: One-click buttons and forms for TCI, Wi-Fi (TX power,
   BSSID pinning, static IP/DHCP), GPA-100 BLE (non-blocking scan, results, address,
-  PTT mode, probe, CI-V), tuner, simulator, and LEDs (defaults highlighted in green,
+  PTT mode, probe, CI-V), tuners, simulator, and LEDs (defaults highlighted in green,
   active states highlighted in light blue).
 - **Antenna Switch (`/antenna`)**: Interactive band table and per-line GPIO
   polarity editor.
@@ -187,6 +196,12 @@ keep periodic logs from scrolling menus off screen.
 | `amp scan` | Start a non-blocking 8 s BLE scan (does not stall TCI PTT) |
 | `amp scan list` | Show numbered BLE devices from the last scan; GPA-100s marked `*` |
 | `amp addr [NUMBER \| AA:BB:CC:DD:EE:FF]` | Show or select (and save) the amp BLE address |
+| `atr host HOST` | Set the IP address for an ATR-1000 Tuner (saved to flash) |
+| `atr mode memory` | Use predefined tuner memories to recall Tuner L/C value pairs (saved to flash) |
+| `atr mode frequency` | Use radio VFO frequency sent to the Tuner so it recalls Tuner L/C value pairs (saved to flash) |
+| `atr enable` | Enable ATR-1000 Tuner control features (saved to flash) |
+| `atr disable` | Disable ATR-1000 Tuner control features (saved to flash) |
+| `atr clear-bypass` | Forget saved bypass recovery; Tuner must be disabled and tuner is not changed (saved to flash) |
 | `dim [0-255]` | LED / LCD backlight brightness (saved to flash) |
 | `ledtest` | Light each LED in turn (non-blocking, prototype only) |
 | `tuner` / `tuner enable` / `tuner disable` | Show or enable/disable the tuner feature (default disabled; `rt11` works as an alias) |
