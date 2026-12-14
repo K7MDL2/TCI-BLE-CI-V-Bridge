@@ -1097,7 +1097,7 @@ static void handleLine(char* line, Print& out) {
         return;
     } else if (!strcmp(command, "atr")) {
         if (!arg) {
-            out.printf("ATR-1000 decoder=%s mode=%s host=%s TCI_PTT=%s\n",
+            out.printf("ATR-1000 Tuner=%s mode=%s host=%s TCI_PTT=%s\n",
                        atrEnabled ? "enabled" : "disabled", atrFrequencyOnly ? "frequency-only" : "memory",
                        atrHost[0] ? atrHost : "(not set)",
                        tciPttKnown ? (trxKeyed || tuneKeyed ? "transmit" : "receive") : "unknown");
@@ -1108,17 +1108,17 @@ static void handleLine(char* line, Print& out) {
                         atrTaskStarted && atr1000::pttAllowed(antennaFrequencyHz, antennaConfig, atrFrequencyOnly))
                            ? "ready" : "inhibited");
         } else if (!strcmp(arg, "host") && arg2 && !extra && validHost(arg2)) {
-            if (atrEnabled) out.println("ERROR disable ATR-1000 decoder before changing host");
+            if (atrEnabled) out.println("ERROR disable ATR-1000 Tuner before changing host");
             else if (!saveAtrHost(arg2)) out.println("ERROR could not save ATR-1000 host");
             else { strlcpy(atrHost, arg2, sizeof(atrHost)); out.println("OK ATR-1000 host saved"); }
         } else if (!strcmp(arg, "clear-bypass") && !arg2) {
-            if (atrEnabled) out.println("ERROR disable ATR-1000 decoder before clearing bypass recovery");
+            if (atrEnabled) out.println("ERROR disable ATR-1000 Tuner before clearing bypass recovery");
             else if (!clearAtrBypassRecovery()) out.println("ERROR could not clear bypass recovery");
             else out.println("OK bypass recovery cleared; tuner state was not changed");
         } else if (!strcmp(arg, "mode") && arg2 && !extra &&
                    (!strcmp(arg2, "memory") || !strcmp(arg2, "frequency"))) {
             const bool frequencyOnly = !strcmp(arg2, "frequency");
-            if (atrEnabled) out.println("ERROR disable ATR-1000 decoder before changing mode");
+            if (atrEnabled) out.println("ERROR disable ATR-1000 Tuner before changing mode");
             else if (!saveAtrFrequencyOnly(frequencyOnly)) out.println("ERROR could not save ATR-1000 mode");
             else {
                 atrFrequencyOnly = frequencyOnly;
@@ -1139,7 +1139,7 @@ static void handleLine(char* line, Print& out) {
                 if (!enabled && tci.isConnected() && antennaFrequencyHz)
                     gpa100ble::setFrequency(antennaFrequencyHz);
 #endif
-                out.printf("OK ATR-1000 decoder %s\n", enabled ? "enabled" : "disabled");
+                out.printf("OK ATR-1000 Tuner %s\n", enabled ? "enabled" : "disabled");
             }
         } else out.println("ERROR usage: atr | atr host HOST | atr mode memory|frequency | atr enable | atr disable | atr clear-bypass");
         return;
@@ -1167,7 +1167,7 @@ static void handleLine(char* line, Print& out) {
             "  amp [status|scan|scan list|addr|pttmode|freq|probe|civ|debug|ptt reset]\n"
             "                              GPA-100 BLE amplifier control\n"
             "  antenna                     Show frequency-to-antenna output selection\n"
-            "  atr [host HOST|mode memory|frequency|enable|disable|clear-bypass]  ATR-1000 decoder\n"
+            "  atr [host HOST|mode memory|frequency|enable|disable|clear-bypass]  ATR-1000 Tuner\n"
             "  tuner [enable|disable|tune|bypass|abort]\n"
             "  dim [0-255]                 Show or set LED / LCD backlight brightness\n"
             "  power|ptt|rf|tune|done|reset|ledtest  Simulator & bench controls\n"
@@ -2112,7 +2112,7 @@ const G=[
  ['Tune','tuner tune','Bench tune; needs RF from the radio'],
  ['Bypass','tuner bypass','Bench bypass'],
  ['Abort','tuner abort','Abort a tune']]],
-['ATR-1000 decoder',[
+['ATR-1000 Tuner',[
  ['Status','atr','Decoder, memory confirmation and forward-power status'],
  ['Set host','atr host {}','Tuner IP address or host; set while decoder is disabled',['host']],
  ['Enable','atr enable','Enable selected ATR mode and bridge PTT gate (saved)'],
@@ -2138,7 +2138,7 @@ const groups=document.getElementById('groups'),out=document.getElementById('out'
 // Rows whose option is active when the /status text matches.
 const ACT={'amp pttmode off':/pttmode=off/,'amp pttmode on':/pttmode=on/,'amp pttmode vhf':/pttmode=vhf/,'amp pttmode hf':/pttmode=hf/,
  'tuner enable':/Tune feature enabled/,'tuner disable':/Tune feature disabled/,
- 'atr enable':/ATR-1000 decoder=enabled/,'atr disable':/ATR-1000 decoder=disabled/,
+ 'atr enable':/ATR-1000 Tuner=enabled/,'atr disable':/ATR-1000 Tuner=disabled/,
  'atr mode memory':/mode=memory\b/,'atr mode frequency':/mode=frequency-only\b/,
  'amp debug on':/civdebug=on/,'amp debug off':/civdebug=off/};
 const rows=[];
