@@ -6,7 +6,8 @@
 
 Supported Hardware:
 - Amplifiers - Xiegu GPA-100 via BT
-- Tuners ATR-1000 auto-tuner via websocket.  Code exists for LDG RT-11 remote tuner (no memories) but has not been tested and is not used.
+- Tuners ATR-1000 auto-tuner via websocket.  https://antuner.com/product.php#ATR-1000  
+   Code exists for LDG RT-11 remote tuner (no memories) but has not been tested and is not used.
 
 If you use the GPIO and appropriate buffering, this can also do antenna and/or transverter switching and wired PTT (PTT breakout) for each band.  There are up to 3 transceiver connections possible, selected on the console, web page, or the AtomS3 pushbutton screen.  This is handy if you are running a SDR app on multiple computers and the SDR (or a networked radio like the IC-705 controlled with sdroxide app) is network connected.  If you have an RF switch (maybe controlled by the GPIO) you can also share the amplifier with multiple radios. A future change could have band patterns per radio to better support multiple rigs and still select a HF antenna per band.
 
