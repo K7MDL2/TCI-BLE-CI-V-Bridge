@@ -391,6 +391,7 @@ typedef struct {
     bool cIsClient    = false;    ///< will be used for masking
     bool cIsUpgrade   = false;    ///< Connection == Upgrade
     bool cIsWebsocket = false;    ///< Upgrade == websocket
+    size_t cMaxBinaryPayload = 0; ///< zero discards binary frames
 
     String cSessionId;        ///< client Set-Cookie (session id)
     String cKey;              ///< client Sec-WebSocket-Key

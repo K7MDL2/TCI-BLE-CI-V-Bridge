@@ -435,7 +435,10 @@ void WebSockets::handleWebsocketCb(WSclient_t * client) {
     DEBUG_WEBSOCKETS("[WS][%d][handleWebsocket] fin: %u rsv1: %u rsv2: %u rsv3 %u  opCode: %u\n", client->num, header->fin, header->rsv1, header->rsv2, header->rsv3, header->opCode);
     DEBUG_WEBSOCKETS("[WS][%d][handleWebsocket] mask: %u payloadLen: %u\n", client->num, header->mask, header->payloadLen);
 
-    if(header->payloadLen > WEBSOCKETS_MAX_DATA_SIZE && header->opCode != WSop_binary) {
+    if((header->opCode != WSop_binary && header->payloadLen > WEBSOCKETS_MAX_DATA_SIZE) ||
+       (header->opCode == WSop_binary && client->cMaxBinaryPayload &&
+        (header->payloadLen > client->cMaxBinaryPayload ||
+         header->payloadLen > WEBSOCKETS_MAX_DATA_SIZE))) {
         DEBUG_WEBSOCKETS("[WS][%d][handleWebsocket] payload too big! (%u)\n", client->num, header->payloadLen);
         clientDisconnect(client, 1009);
         return;
@@ -450,9 +453,8 @@ void WebSockets::handleWebsocketCb(WSclient_t * client) {
         buffer += 4;
     }
 
-    // Local change: binary frames (TCI audio/IQ streams) are discarded unbuffered; this bridge only
-    // uses text control messages, and a server may stream audio before it is asked not to.
-    if(header->opCode == WSop_binary) {
+    // TCI audio/IQ remains discarded unless a client explicitly enables bounded binary frames.
+    if(header->opCode == WSop_binary && !client->cMaxBinaryPayload) {
         uint8_t discard[256];
         for(size_t left = header->payloadLen; left > 0;) {
             const size_t n = left < sizeof(discard) ? left : sizeof(discard);

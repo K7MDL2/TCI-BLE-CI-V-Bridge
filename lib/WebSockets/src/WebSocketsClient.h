@@ -108,6 +108,7 @@ class WebSocketsClient : protected WebSockets {
     void setExtraHeaders(const char * extraHeaders = NULL);
 
     void setReconnectInterval(unsigned long time);
+    void setBinaryPayloadLimit(size_t maxBytes) { _client.cMaxBinaryPayload = maxBytes; }
 
     void enableHeartbeat(uint32_t pingInterval, uint32_t pongTimeout, uint8_t disconnectTimeoutCount);
     void disableHeartbeat();

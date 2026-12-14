@@ -20,6 +20,7 @@
 #include "tuner_link.h"
 #include "gpa100_ble.h"
 #include "antenna_switch.h"
+#include "atr1000.h"
 #include "tciclient.h"
 #if DISPLAY_ENABLED
 #include "status_display.h"
@@ -38,6 +39,7 @@ static TCIClient tci("", 0);
 static bool tciConfigured = false;
 static bool trxKeyed = false;   // TCI trx 0 transmitting
 static bool tuneKeyed = false;  // TCI trx 0 tune active
+static bool tciPttKnown = false;
 static WiFiServer server(SIM_TCP_PORT);
 static WiFiClient client;
 static bool wifiWasConnected = false;
@@ -673,6 +675,11 @@ static bool saveDim(uint8_t duty) {
 // 'tuner enable'; the amplifier band following works without it.
 static bool tuneEnabled = false;
 static bool txFreqSeen = false;
+static bool atrEnabled = false;
+static bool atrFrequencyOnly = false;
+static bool atrTaskStarted = false;
+static char atrHost[64] = {};
+static atr1000::PttGate atrPttGate;
 
 static antenna_switch::Config antennaConfig =
     antenna_switch::defaultConfig(ANTENNA_SWITCH_BAND_LINE_COUNT);
@@ -769,6 +776,69 @@ static void setAntennaFrequency(uint64_t frequencyHz) {
 static void setAntennaPtt(bool active) {
     antennaPttActive = active;
     updateAntennaOutputs();
+}
+
+static void updateAtrInput() {
+    atr1000::update(atrEnabled, atrFrequencyOnly, atrHost, WiFi.status() == WL_CONNECTED, tci.isConnected(),
+                    tciPttKnown, trxKeyed || tuneKeyed, antennaFrequencyHz, antennaConfig);
+}
+
+static void syncTciPtt() {
+    const bool requested = trxKeyed || tuneKeyed;
+    const bool ready = WiFi.status() == WL_CONNECTED && tci.isConnected() &&
+        tciPttKnown && atrTaskStarted &&
+        atr1000::pttAllowed(antennaFrequencyHz, antennaConfig, atrFrequencyOnly);
+    const bool permitted = atrPttGate.update(atrEnabled, requested, ready);
+    if (antennaPttActive != (trxKeyed && permitted))
+        setAntennaPtt(trxKeyed && permitted);
+#if GPA100_BLE_ENABLED
+    gpa100ble::setPtt(requested && permitted);
+#endif
+}
+
+static void loadAtrSettings() {
+    if (!prefs.begin("atr1000", false)) {
+        atrEnabled = true;
+        Serial.println("ERROR cannot read ATR-1000 settings; bridge PTT inhibited");
+        return;
+    }
+    atrEnabled = prefs.getBool("enabled", false);
+    atrFrequencyOnly = prefs.getBool("freqonly", false);
+    const String host = prefs.getString("host", "");
+    prefs.end();
+    if (host.length() >= sizeof(atrHost) || (host.length() && !validHost(host.c_str()))) {
+        Serial.println("ERROR invalid saved ATR-1000 host");
+        return;
+    }
+    strlcpy(atrHost, host.c_str(), sizeof(atrHost));
+}
+
+static bool saveAtrEnabled(bool enabled) {
+    if (!prefs.begin("atr1000", false)) return false;
+    const bool ok = prefs.putBool("enabled", enabled) == 1;
+    prefs.end();
+    return ok;
+}
+
+static bool saveAtrFrequencyOnly(bool enabled) {
+    if (!prefs.begin("atr1000", false)) return false;
+    const bool ok = prefs.putBool("freqonly", enabled) == 1;
+    prefs.end();
+    return ok;
+}
+
+static bool saveAtrHost(const char* host) {
+    if (!prefs.begin("atr1000", false)) return false;
+    const bool ok = prefs.putString("host", host) == strlen(host);
+    prefs.end();
+    return ok;
+}
+
+static bool clearAtrBypassRecovery() {
+    if (!prefs.begin("atr1000", false)) return false;
+    const bool ok = !prefs.isKey("bypass") || prefs.remove("bypass");
+    prefs.end();
+    return ok;
 }
 
 static uint64_t tciFrequencyHz(double frequency) {
@@ -1025,6 +1095,54 @@ static void handleLine(char* line, Print& out) {
     } else if (!strcmp(command, "antenna") && !arg) {
         showAntennaStatus(out);
         return;
+    } else if (!strcmp(command, "atr")) {
+        if (!arg) {
+            out.printf("ATR-1000 decoder=%s mode=%s host=%s TCI_PTT=%s\n",
+                       atrEnabled ? "enabled" : "disabled", atrFrequencyOnly ? "frequency-only" : "memory",
+                       atrHost[0] ? atrHost : "(not set)",
+                       tciPttKnown ? (trxKeyed || tuneKeyed ? "transmit" : "receive") : "unknown");
+            atr1000::status(out);
+            out.printf("ATR-1000 PTT gate=%s\n",
+                       !atrEnabled ? "off" :
+                       (tci.isConnected() && tciPttKnown && WiFi.status() == WL_CONNECTED &&
+                        atrTaskStarted && atr1000::pttAllowed(antennaFrequencyHz, antennaConfig, atrFrequencyOnly))
+                           ? "ready" : "inhibited");
+        } else if (!strcmp(arg, "host") && arg2 && !extra && validHost(arg2)) {
+            if (atrEnabled) out.println("ERROR disable ATR-1000 decoder before changing host");
+            else if (!saveAtrHost(arg2)) out.println("ERROR could not save ATR-1000 host");
+            else { strlcpy(atrHost, arg2, sizeof(atrHost)); out.println("OK ATR-1000 host saved"); }
+        } else if (!strcmp(arg, "clear-bypass") && !arg2) {
+            if (atrEnabled) out.println("ERROR disable ATR-1000 decoder before clearing bypass recovery");
+            else if (!clearAtrBypassRecovery()) out.println("ERROR could not clear bypass recovery");
+            else out.println("OK bypass recovery cleared; tuner state was not changed");
+        } else if (!strcmp(arg, "mode") && arg2 && !extra &&
+                   (!strcmp(arg2, "memory") || !strcmp(arg2, "frequency"))) {
+            const bool frequencyOnly = !strcmp(arg2, "frequency");
+            if (atrEnabled) out.println("ERROR disable ATR-1000 decoder before changing mode");
+            else if (!saveAtrFrequencyOnly(frequencyOnly)) out.println("ERROR could not save ATR-1000 mode");
+            else {
+                atrFrequencyOnly = frequencyOnly;
+                updateAtrInput();
+                out.printf("OK ATR-1000 mode=%s\n", frequencyOnly ? "frequency-only" : "memory");
+            }
+        } else if ((!strcmp(arg, "enable") || !strcmp(arg, "disable")) && !arg2) {
+            const bool enabled = !strcmp(arg, "enable");
+            if (trxKeyed || tuneKeyed) out.println("ERROR release TCI PTT before changing decoder state");
+            else if (enabled && (!atrHost[0] || !atrTaskStarted))
+                out.println("ERROR set ATR-1000 host and ensure the client task is running");
+            else if (!saveAtrEnabled(enabled)) out.println("ERROR could not save ATR-1000 setting");
+            else {
+                atrEnabled = enabled;
+                updateAtrInput();
+                syncTciPtt();
+#if GPA100_BLE_ENABLED
+                if (!enabled && tci.isConnected() && antennaFrequencyHz)
+                    gpa100ble::setFrequency(antennaFrequencyHz);
+#endif
+                out.printf("OK ATR-1000 decoder %s\n", enabled ? "enabled" : "disabled");
+            }
+        } else out.println("ERROR usage: atr | atr host HOST | atr mode memory|frequency | atr enable | atr disable | atr clear-bypass");
+        return;
     } else if (!strcmp(command, "reboot") && !arg) {
         out.println("Rebooting...");
         out.flush();
@@ -1049,6 +1167,7 @@ static void handleLine(char* line, Print& out) {
             "  amp [status|scan|scan list|addr|pttmode|freq|probe|civ|debug|ptt reset]\n"
             "                              GPA-100 BLE amplifier control\n"
             "  antenna                     Show frequency-to-antenna output selection\n"
+            "  atr [host HOST|mode memory|frequency|enable|disable|clear-bypass]  ATR-1000 decoder\n"
             "  tuner [enable|disable|tune|bypass|abort]\n"
             "  dim [0-255]                 Show or set LED / LCD backlight brightness\n"
             "  power|ptt|rf|tune|done|reset|ledtest  Simulator & bench controls\n"
@@ -1768,6 +1887,7 @@ button:hover{background:#e2e2e2}
   <button type="button" onclick="run('tci')">TCI</button>
   <button type="button" onclick="run('amp')">Amp</button>
   <button type="button" onclick="run('antenna')">Antenna</button>
+  <button type="button" onclick="run('atr')">ATR-1000</button>
   <button type="button" onclick="run('tuner')">Tuner</button>
   <button type="button" onclick="run('log')">Log Level</button>
   <button type="button" onclick="run('help')">Help</button>
@@ -1992,6 +2112,14 @@ const G=[
  ['Tune','tuner tune','Bench tune; needs RF from the radio'],
  ['Bypass','tuner bypass','Bench bypass'],
  ['Abort','tuner abort','Abort a tune']]],
+['ATR-1000 decoder',[
+ ['Status','atr','Decoder, memory confirmation and forward-power status'],
+ ['Set host','atr host {}','Tuner IP address or host; set while decoder is disabled',['host']],
+ ['Enable','atr enable','Enable selected ATR mode and bridge PTT gate (saved)'],
+ ['Disable','atr disable','DEFAULT. Disable ATR following and PTT gate (saved)'],
+ ['Memory mode','atr mode memory','Recall matching memories and use automatic bypass (saved; disable decoder first)'],
+ ['Frequency-only mode','atr mode frequency','No memory recalls or automatic bypass; PTT depends only on frequency and band (saved; disable decoder first)',[],true],
+ ['Clear bypass recovery','atr clear-bypass','Forget saved bypass recovery; decoder must be disabled and tuner is not changed',[],true]]],
 ['Simulator',[
  ['Power on','power on','Simulated RT-11 power on'],
  ['Power off','power off','Simulated RT-11 power off'],
@@ -2010,6 +2138,8 @@ const groups=document.getElementById('groups'),out=document.getElementById('out'
 // Rows whose option is active when the /status text matches.
 const ACT={'amp pttmode off':/pttmode=off/,'amp pttmode on':/pttmode=on/,'amp pttmode vhf':/pttmode=vhf/,'amp pttmode hf':/pttmode=hf/,
  'tuner enable':/Tune feature enabled/,'tuner disable':/Tune feature disabled/,
+ 'atr enable':/ATR-1000 decoder=enabled/,'atr disable':/ATR-1000 decoder=disabled/,
+ 'atr mode memory':/mode=memory\b/,'atr mode frequency':/mode=frequency-only\b/,
  'amp debug on':/civdebug=on/,'amp debug off':/civdebug=off/};
 const rows=[];
 async function refresh(){
@@ -2147,7 +2277,7 @@ static void webBegin() {
     web.on("/status", HTTP_GET, [] {
         if (!webAuthorized()) return;
         StringPrint out;
-        for (const char* cmd : {"status", "antenna", "tci", "amp", "tuner", "dim"}) runCommand(cmd, out);
+        for (const char* cmd : {"status", "antenna", "tci", "amp", "tuner", "atr", "dim"}) runCommand(cmd, out);
         web.send(200, "text/plain", out.text);
     });
     web.on("/cmd", HTTP_POST, [] {
@@ -2176,6 +2306,9 @@ void setup() {
     loadPassword();
     loadTuneEnabled();
     loadAntennaConfig();
+    loadAtrSettings();
+    atrTaskStarted = atr1000::begin();
+    if (!atrTaskStarted) Serial.println("ERROR could not start ATR-1000 client task");
     antennaSwitchBegin();
 #if GPA100_BLE_ENABLED
     loadAmpPttBlock();
@@ -2201,9 +2334,9 @@ void setup() {
             setAntennaFrequency(0);
             setAntennaPtt(false);
             trxKeyed = tuneKeyed = false;
-#if GPA100_BLE_ENABLED
-            gpa100ble::setPtt(false);
-#endif
+            tciPttKnown = false;
+            updateAtrInput();
+            syncTciPtt();
         }
         if (logTciEnabled()) {
             Serial.printf("TCI status=%s\n", status == TCIClient::Status::Connected ? "connected" :
@@ -2218,11 +2351,10 @@ void setup() {
     });
     tci.setTrxCallback([](uint32_t trx, bool tx) {
         if (trx != 0) return;
-        setAntennaPtt(tx);
         trxKeyed = tx;
-#if GPA100_BLE_ENABLED
-        gpa100ble::setPtt(trxKeyed || tuneKeyed);
-#endif
+        tciPttKnown = true;
+        updateAtrInput();
+        syncTciPtt();
         // A tune still waiting for quiet when PTT drops was requested after keying
         // (Thetis order); the operator has released, so cancel rather than start late.
         if (!tx && sim.cancelTune() && logTciEnabled()) {
@@ -2238,9 +2370,8 @@ void setup() {
         // Tune keys the transmitter without a TRX message, so the amp must follow it too.
         if (trx == 0) {
             tuneKeyed = on;
-#if GPA100_BLE_ENABLED
-            gpa100ble::setPtt(trxKeyed || tuneKeyed);
-#endif
+            updateAtrInput();
+            syncTciPtt();
         }
         if (trx != 0 || !tuneEnabled) return;
         static bool tuneStarted = false;
@@ -2271,17 +2402,22 @@ void setup() {
         }
         const uint64_t frequencyHz = tciFrequencyHz(frequency);
         if (receiver == 0 && channel == 0 && !txFreqSeen) setAntennaFrequency(frequencyHz);
+        updateAtrInput();
 #if GPA100_BLE_ENABLED
         // Fallback when the server never reports tx_frequency: follow the main VFO (receiver 0, VFO A).
-        if (receiver == 0 && channel == 0 && !txFreqSeen && frequencyHz) gpa100ble::setFrequency(frequencyHz);
+        //if (receiver == 0 && channel == 0 && !txFreqSeen && frequencyHz && !atrEnabled)
+        if (receiver == 0 && channel == 0 && !txFreqSeen && frequencyHz)
+            gpa100ble::setFrequency(frequencyHz);
 #endif
     });
     tci.setTxFrequencyCallback([](double frequency) {
         txFreqSeen = true;
         const uint64_t frequencyHz = tciFrequencyHz(frequency);
         setAntennaFrequency(frequencyHz);
+        updateAtrInput();
 #if GPA100_BLE_ENABLED
         // The TX frequency is VFO B when split is on, otherwise VFO A, so the amp band follows split.
+        //if (frequencyHz && !atrEnabled) gpa100ble::setFrequency(frequencyHz);
         if (frequencyHz) gpa100ble::setFrequency(frequencyHz);
 #endif
     });
@@ -2325,8 +2461,14 @@ void loop() {
         lastTxPowerCheck = millis();
         maybeAdjustWifiTxPower();
     }
+    updateAtrInput();
     tci.loop();
+    updateAtrInput();
+    syncTciPtt();
 #if GPA100_BLE_ENABLED
+    if (atrEnabled && !trxKeyed && !tuneKeyed && antennaFrequencyHz &&
+        atr1000::pttAllowed(antennaFrequencyHz, antennaConfig, atrFrequencyOnly))
+        gpa100ble::setFrequency(antennaFrequencyHz);
     gpa100ble::loop();
 #endif
 #if TUNER_HW_ENABLED
