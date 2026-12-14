@@ -1127,7 +1127,7 @@ static void handleLine(char* line, Print& out) {
             }
         } else if ((!strcmp(arg, "enable") || !strcmp(arg, "disable")) && !arg2) {
             const bool enabled = !strcmp(arg, "enable");
-            if (trxKeyed || tuneKeyed) out.println("ERROR release TCI PTT before changing decoder state");
+            if (trxKeyed || tuneKeyed) out.println("ERROR release TCI PTT before changing tuner state");
             else if (enabled && (!atrHost[0] || !atrTaskStarted))
                 out.println("ERROR set ATR-1000 host and ensure the client task is running");
             else if (!saveAtrEnabled(enabled)) out.println("ERROR could not save ATR-1000 setting");
@@ -2113,13 +2113,13 @@ const G=[
  ['Bypass','tuner bypass','Bench bypass'],
  ['Abort','tuner abort','Abort a tune']]],
 ['ATR-1000 Tuner',[
- ['Status','atr','Decoder, memory confirmation and forward-power status'],
- ['Set host','atr host {}','Tuner IP address or host; set while decoder is disabled',['host']],
+ ['Status','atr','Tuner, memory confirmation and forward-power status'],
+ ['Set host','atr host {}','Tuner IP address or host; set while Tuner is disabled',['host']],
  ['Enable','atr enable','Enable selected ATR mode and bridge PTT gate (saved)'],
  ['Disable','atr disable','DEFAULT. Disable ATR following and PTT gate (saved)'],
- ['Memory mode','atr mode memory','Recall matching memories and use automatic bypass (saved; disable decoder first)'],
- ['Frequency-only mode','atr mode frequency','No memory recalls or automatic bypass; PTT depends only on frequency and band (saved; disable decoder first)',[],true],
- ['Clear bypass recovery','atr clear-bypass','Forget saved bypass recovery; decoder must be disabled and tuner is not changed',[],true]]],
+ ['Memory mode','atr mode memory','Recall matching memories and use automatic bypass (saved; disable tuner first)'],
+ ['Frequency-only mode','atr mode frequency','No memory recalls or automatic bypass; PTT depends only on frequency and band (saved; disable tuner first)',[],true],
+ ['Clear bypass recovery','atr clear-bypass','Forget saved bypass recovery; Tuner must be disabled and tuner is not changed',[],true]]],
 ['Simulator',[
  ['Power on','power on','Simulated RT-11 power on'],
  ['Power off','power off','Simulated RT-11 power off'],
